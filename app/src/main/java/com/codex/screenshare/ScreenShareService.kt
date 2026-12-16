@@ -27,27 +27,24 @@ import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import javax.net.ssl.SSLException
 
 class ScreenShareService : VpnService() {
-    data class Status(val message: String, val active: Boolean = false, val stopping: Boolean = false)
-
     companion object {
         private const val CHANNEL = "screen_share"
         private const val NOTIFICATION_ID = 1
         private const val STOP = "com.codex.screenshare.STOP"
         private const val DATA = "projection"
-        private val current = MutableStateFlow(Status("Готово к запуску"))
-        val state = current.asStateFlow()
+        private val current = MutableStateFlow(ShareStatus.READY)
+        internal val state = current.asStateFlow()
 
-        fun idle(context: Context, message: String) {
-            DebugLog.i(context, message)
-            current.value = Status(message)
+        internal fun idle(context: Context, status: ShareStatus) {
+            DebugLog.i(context, context.getString(status.label))
+            current.value = status
         }
 
         fun start(activity: Activity, data: Intent) {
             if (current.value.active) return
-            current.value = Status("Запуск службы…", active = true)
+            current.value = ShareStatus.CONNECTING
             activity.startForegroundService(Intent(activity, ScreenShareService::class.java).putExtra(DATA, data))
         }
 
@@ -56,7 +53,9 @@ class ScreenShareService : VpnService() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var job: Job? = null
-    private var reason = "Трансляция остановлена"
+    private var reason = ShareStatus.STOPPED
+    private var failureStatus = ShareStatus.START_FAILED
+    private var step = "Запуск службы"
     private var destroyed = false
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -85,13 +84,18 @@ class ScreenShareService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == STOP) {
-            if (job == null) stopSelf() else stop("Показ остановлен пользователем")
+            if (job == null) stopSelf() else stop("Показ остановлен пользователем",
+                if (state.value.sharing) ShareStatus.STOPPED else ShareStatus.CANCELLED)
             return START_NOT_STICKY
         }
         if (job != null) return START_NOT_STICKY
         val data = intent?.let { IntentCompat.getParcelableExtra(it, DATA, Intent::class.java) }
         if (data == null || BuildConfig.ACCESS_CODE.isBlank() || BuildConfig.VPN_SUBSCRIPTION.isBlank()) {
-            idle(this, if (data == null) "Нет согласия Android" else "Не настроен код подключения")
+            idle(this, when {
+                data == null -> ShareStatus.CANCELLED
+                BuildConfig.VPN_SUBSCRIPTION.isBlank() -> ShareStatus.NO_SUBSCRIPTION
+                else -> ShareStatus.SERVER_DENIED
+            })
             stopSelf()
             return START_NOT_STICKY
         }
@@ -104,22 +108,24 @@ class ScreenShareService : VpnService() {
             job?.start()
         } catch (error: Exception) {
             DebugLog.e(this, "Запуск службы", error)
-            idle(this, "Не удалось запустить службу трансляции")
+            idle(this, ShareStatus.START_FAILED)
             stopSelf()
         }
         return START_NOT_STICKY
     }
 
-    private fun progress(message: String) {
-        if (destroyed || state.value.stopping) return
+    private fun progress(message: String, status: ShareStatus = ShareStatus.CONNECTING) {
+        if (destroyed || state.value == ShareStatus.STOPPING) return
+        step = message
         DebugLog.i(this, message)
-        current.value = Status(message, active = true)
+        current.value = status
     }
 
-    private fun stop(message: String) {
-        if (job?.isActive != true || state.value.stopping) return
-        reason = message
-        current.value = Status("Остановка…", active = true, stopping = true)
+    private fun stop(message: String, result: ShareStatus = ShareStatus.STOPPED) {
+        if (job?.isActive != true || state.value == ShareStatus.STOPPING) return
+        DebugLog.i(this, message)
+        reason = result
+        current.value = ShareStatus.STOPPING
         job?.cancel()
     }
 
@@ -137,11 +143,13 @@ class ScreenShareService : VpnService() {
         suspend fun connect(profiles: VpnProfiles.Catalog, data: Intent) {
             currentCoroutineContext().ensureActive()
             diagnostics.catalog(profiles)
+            failureStatus = ShareStatus.VPN_UNAVAILABLE
             progress("Выбор VPN по времени отклика…")
             val network = withContext(Dispatchers.IO) { tunnel.start(profiles, scope) }
             vpn = network
             diagnostics.status("Сервер трансляции доступен через VPN")
             progress("VPN подключён")
+            failureStatus = ShareStatus.NO_SERVER
             progress("Создание сессии…")
             // Remember a successful POST even if the user stops while the response is in flight.
             withContext(Dispatchers.IO) { session = SessionApi.create(network) }
@@ -164,9 +172,9 @@ class ScreenShareService : VpnService() {
             observer = scope.launch {
                 live.events.collect { event ->
                     when (event) {
-                        is RoomEvent.Disconnected -> if (published && !closing) stop("Соединение с LiveKit завершено")
-                        is RoomEvent.Reconnecting -> progress("Восстановление связи…")
-                        is RoomEvent.Reconnected -> if (published) progress("Трансляция активна")
+                        is RoomEvent.Disconnected -> if (published && !closing) stop("Соединение с LiveKit завершено", ShareStatus.NO_SERVER)
+                        is RoomEvent.Reconnecting -> if (published) progress("Восстановление связи…", ShareStatus.RECONNECTING)
+                        is RoomEvent.Reconnected -> if (published) progress("Трансляция активна", ShareStatus.SHARING)
                         else -> Unit
                     }
                 }
@@ -174,6 +182,7 @@ class ScreenShareService : VpnService() {
             live.connect(SessionApi.SIGNAL_URL, credentials.token, ConnectOptions(autoSubscribe = false))
             currentCoroutineContext().ensureActive()
             check(getSystemService(PowerManager::class.java).isInteractive)
+            failureStatus = ShareStatus.CAPTURE_FAILED
             progress("LiveKit подключён. Публикация экрана…")
             // LiveKit starts a second foreground service. Its default notification lacks a small icon.
             val params = ScreenCaptureParams(
@@ -213,7 +222,7 @@ class ScreenShareService : VpnService() {
         var attempt: Attempt? = null
         var refreshing = false
         try {
-            if (prepare(this) != null) throw VpnProblem("Требуется разрешение на VPN")
+            if (prepare(this) != null) throw VpnProblem("Требуется разрешение на VPN", ShareStatus.VPN_DENIED)
             VpnStartup().start(
                 cached = {
                     progress("Проверка сохранённой подписки…")
@@ -225,7 +234,8 @@ class ScreenShareService : VpnService() {
                     refreshing = refresh
                     val message = if (refresh) "Прошло 30 секунд. Обновляем VPN-подписку…"
                         else "Нет сохранённых профилей. Загружаем подписку…"
-                    progress(message)
+                    failureStatus = ShareStatus.SUBSCRIPTION_UNAVAILABLE
+                    progress(message, if (refresh) ShareStatus.REFRESHING else ShareStatus.CONNECTING)
                     diagnostics.status(message)
                     withContext(Dispatchers.IO) { VpnSubscription.download(this@ScreenShareService, diagnostics) }
                 },
@@ -237,8 +247,8 @@ class ScreenShareService : VpnService() {
                 },
                 failed = { error ->
                     val detail = error?.let { VpnDiagnostics.failure(it) } ?: "истекли 30 секунд"
-                    if (error != null) DebugLog.e(this, state.value.message, error)
-                    if (!refreshing) progress("Показ не начат ($detail). Повторим запрос через 30 секунд от запуска")
+                    if (error != null) DebugLog.e(this, step, error)
+                    if (!refreshing) progress("Показ не начат ($detail). Повторим запрос через 30 секунд от запуска", ShareStatus.RETRYING)
                     attempt?.close()
                 },
                 fallback = { error ->
@@ -247,29 +257,24 @@ class ScreenShareService : VpnService() {
                 },
                 captureUsed = { attempt?.captureUsed == true }
             )
-            progress("Трансляция активна")
+            progress("Трансляция активна", ShareStatus.SHARING)
             awaitCancellation()
         } catch (error: TimeoutCancellationException) {
-            reason = "После обновления не удалось начать показ за 30 секунд"
+            DebugLog.e(this, "После обновления за 30 секунд не завершён этап «$step»", error)
+            reason = failureStatus
         } catch (error: CancellationException) {
             throw error
         } catch (error: LinkageError) {
             DebugLog.e(this, "Загрузка библиотеки", error)
-            reason = "Библиотека несовместима с устройством"
+            reason = ShareStatus.START_FAILED
         } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
-            DebugLog.e(this, state.value.message, error)
+            DebugLog.e(this, step, error)
             diagnostics.status(VpnDiagnostics.failure(error))
-            reason = when (error) {
-                is VpnProblem -> error.description
-                is SessionApi.Failure -> "Сервер отклонил запрос (HTTP ${error.status})"
-                is SSLException -> "Не удалось проверить защищённое соединение"
-                is java.io.IOException -> if (attempt == null) "Не удалось загрузить VPN-подписку. Проверьте доступ к провайдеру"
-                    else "Ошибка сети. Проверьте подключение"
-                else -> "Ошибка на этапе «${state.value.message}» (${error.javaClass.simpleName})"
-            }
+            if (error is SessionApi.Failure) DebugLog.i(this, "Создание сессии HTTP ${error.status}")
+            reason = ShareStatus.failure(error, failureStatus)
         } finally {
-            current.value = Status("Остановка…", active = true, stopping = true)
+            current.value = ShareStatus.STOPPING
             withContext(NonCancellable) {
                 attempt?.close()
                 diagnostics.finish()
@@ -300,6 +305,6 @@ class ScreenShareService : VpnService() {
         .establish()
 
     override fun onRevoke() {
-        scope.launch { stop("VPN отключён. Показ завершён") }
+        scope.launch { stop("VPN отключён. Показ завершён", ShareStatus.VPN_UNAVAILABLE) }
     }
 }

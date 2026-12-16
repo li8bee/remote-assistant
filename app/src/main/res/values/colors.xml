@@ -1,3 +1,9 @@
 <resources>
     <color name="launcher_background">#BDEFE6</color>
+    <color name="surface">#F7FAFA</color>
+    <color name="title">#142E39</color>
+    <color name="secondary">#465F68</color>
+    <color name="primary">#006D62</color>
+    <color name="danger">#B32C39</color>
+    <color name="pending">#495F73</color>
 </resources>

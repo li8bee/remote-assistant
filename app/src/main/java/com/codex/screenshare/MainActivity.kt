@@ -1,12 +1,12 @@
 package com.codex.screenshare
 
-import android.content.Intent
+import android.content.res.ColorStateList
 import android.media.projection.MediaProjectionManager
 import android.net.VpnService
 import android.os.Bundle
+import android.view.View
 import android.widget.Button
-import android.widget.LinearLayout
-import android.widget.ScrollView
+import android.widget.ImageView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,29 +16,29 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private lateinit var action: Button
     private lateinit var status: TextView
-    private lateinit var events: TextView
     private var requesting = false
 
     private val vpnConsent = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         if (result.resultCode == RESULT_OK) launchCapture()
-        else cancelRequest("VPN не разрешён. Показ не начат")
+        else cancelRequest(ShareStatus.VPN_DENIED)
     }
 
     private val capture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         requesting = false
-        action.isEnabled = true
-        if (ScreenShareService.state.value.active) return@registerForActivityResult
+        if (ScreenShareService.state.value.active) {
+            render(ScreenShareService.state.value)
+            return@registerForActivityResult
+        }
         val data = result.data
         if (result.resultCode != RESULT_OK || data == null) {
-            status.text = "Показ экрана отменён"
-            ScreenShareService.idle(this, status.text.toString())
+            cancelRequest(ShareStatus.CANCELLED)
             return@registerForActivityResult
         }
         try {
             ScreenShareService.start(this, data)
         } catch (error: Exception) {
             DebugLog.e(this, "Запуск сервиса", error)
-            ScreenShareService.idle(this, "Android не разрешил запустить службу")
+            cancelRequest(ShareStatus.START_FAILED)
         }
     }
 
@@ -47,53 +47,43 @@ class MainActivity : ComponentActivity() {
         DebugLog.init(this)
         DebugLog.i(this, "Версия " + BuildConfig.VERSION_NAME)
         requesting = state?.getBoolean("requesting") == true
-        val margin = (24 * resources.displayMetrics.density).toInt()
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(margin, margin * 2, margin, margin)
+        setContentView(R.layout.activity_main)
+        findViewById<ImageView>(R.id.portrait).apply {
+            clipToOutline = true
+            if (resources.configuration.screenHeightDp < 500) visibility = View.GONE
         }
-        root.addView(TextView(this).apply { setText(R.string.app_name); textSize = 26f })
-        root.addView(TextView(this).apply {
-            text = "Специалист увидит содержимое экрана без звука. " +
-                "На время показа включится VPN для связи с сервером. Другой VPN отключится. " +
-                "Провайдер получит идентификатор приложения на этом устройстве."
-            setPadding(0, margin, 0, margin)
-        })
-        status = TextView(this).apply { textSize = 17f }
-        action = Button(this).apply {
-            isAllCaps = false
-            setOnClickListener {
-                if (ScreenShareService.state.value.active) {
-                    startService(ScreenShareService.stopIntent(this@MainActivity))
-                } else if (!requesting) requestCapture()
-            }
+        status = findViewById(R.id.status)
+        action = findViewById(R.id.action)
+        action.setOnClickListener {
+            val current = ScreenShareService.state.value
+            if (requesting || !current.enabled) return@setOnClickListener
+            if (current.active) startService(ScreenShareService.stopIntent(this))
+            else requestCapture()
         }
-        events = TextView(this).apply { textSize = 13f; setTextIsSelectable(true) }
-        root.addView(status)
-        root.addView(action)
-        if (BuildConfig.DEBUG) {
-            root.addView(events)
-            root.addView(TextView(this).apply {
-                text = "Диагностика VPN"
-                textSize = 19f
-                setPadding(0, margin, 0, margin / 2)
-            })
-            val report = TextView(this).apply { textSize = 14f; setTextIsSelectable(true) }
-            root.addView(report)
-            lifecycleScope.launch {
-                VpnDiagnostics.report.collect { report.text = it }
-            }
-        }
-        setContentView(ScrollView(this).apply { addView(root) })
         lifecycleScope.launch {
-            ScreenShareService.state.collect { current ->
-                status.text = if (requesting) "Ожидаем подтверждения Android…" else current.message
-                action.text = if (current.active) "Остановить" else "Поделиться экраном"
-                action.isEnabled = !requesting && !current.stopping
-                if (BuildConfig.DEBUG) events.text = ("• " + current.message + "\n" + events.text)
-                    .lineSequence().take(8).joinToString("\n")
-            }
+            ScreenShareService.state.collect { render(if (requesting) ShareStatus.CONSENT else it) }
         }
+    }
+
+    private fun render(current: ShareStatus) {
+        status.setText(current.label)
+        status.setTextColor(getColor(when {
+            current.error -> R.color.danger
+            current == ShareStatus.SHARING -> R.color.primary
+            else -> R.color.secondary
+        }))
+        action.setText(current.action)
+        action.isEnabled = current.enabled
+        val color = when {
+            current.sharing -> R.color.danger
+            current.active || !current.enabled -> R.color.pending
+            else -> R.color.primary
+        }
+        action.backgroundTintList = ColorStateList.valueOf(getColor(color))
+        val icon = getDrawable(if (current.active) R.drawable.ic_stop else R.drawable.ic_screen)
+        val size = (36 * resources.displayMetrics.density).toInt()
+        icon?.setBounds(0, 0, size, size)
+        action.setCompoundDrawables(null, icon, null, null)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -102,27 +92,24 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestCapture() {
-        if (BuildConfig.VPN_SUBSCRIPTION.isBlank() || BuildConfig.ACCESS_CODE.isBlank()) {
-            cancelRequest("В этой сборке не настроены VPN или доступ к серверу")
-            return
-        }
+        if (BuildConfig.VPN_SUBSCRIPTION.isBlank()) return cancelRequest(ShareStatus.NO_SUBSCRIPTION)
+        if (BuildConfig.ACCESS_CODE.isBlank()) return cancelRequest(ShareStatus.SERVER_DENIED)
         requesting = true
-        action.isEnabled = false
-        status.text = "Ожидаем подтверждения Android…"
+        render(ShareStatus.CONSENT)
         try {
             val intent = VpnService.prepare(this)
             if (intent != null) vpnConsent.launch(intent) else launchCapture()
         } catch (error: Exception) {
             DebugLog.e(this, "Запрос VPN", error)
-            cancelRequest("Не удалось запросить VPN")
+            cancelRequest(ShareStatus.VPN_DENIED)
         }
     }
 
-    private fun cancelRequest(message: String) {
+    private fun cancelRequest(result: ShareStatus) {
         requesting = false
-        action.isEnabled = true
-        status.text = message
-        ScreenShareService.idle(this, message)
+        ScreenShareService.idle(this, result)
+        // StateFlow does not emit when the user cancels the same prompt twice.
+        render(result)
     }
 
     private fun launchCapture() {
@@ -131,7 +118,7 @@ class MainActivity : ComponentActivity() {
             capture.launch(getSystemService(MediaProjectionManager::class.java).createScreenCaptureIntent())
         } catch (error: Exception) {
             DebugLog.e(this, "Запрос MediaProjection", error)
-            cancelRequest("Не удалось запросить показ экрана")
+            cancelRequest(ShareStatus.CAPTURE_FAILED)
         }
     }
 }

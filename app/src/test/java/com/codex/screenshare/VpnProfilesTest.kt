@@ -49,7 +49,8 @@ class VpnProfilesTest {
 
     @Test fun comparesRealRouteDelayAmongFastestTcpProfiles() = runBlocking {
         val catalog = catalog(10)
-        val diagnostics = VpnDiagnostics {}
+        val logs = mutableListOf<String>()
+        val diagnostics = VpnDiagnostics { logs.add(it) }
         diagnostics.catalog(catalog)
         val times = listOf(50L, 60L, 70L, 80L, 90L, 40L, 30L, 20L, 10L, 8L)
         val order = VpnReachability.rank(this, catalog.nodes, diagnostics, { host, _ ->
@@ -67,9 +68,9 @@ class VpnProfilesTest {
         assertEquals(listOf(5, 7, 6, 8, 9), order)
         diagnostics.tunnel(order.first(), "HTTP 503")
         diagnostics.tunnel(order[1], "HTTP 200", success = true)
-        val report = VpnDiagnostics.report.value
+        val report = logs.joinToString("\n")
         assertTrue(report.contains("Выбран №8 · Test8"))
-        assertTrue(report.contains("Отклик через VPN — 75 мс"))
+        assertTrue(report.contains("№8 отклик через VPN — 75 мс"))
     }
 
     @Test fun fallsBackToStableTcpOrderAndSkipsFailedPorts() = runBlocking {
@@ -148,11 +149,12 @@ class VpnProfilesTest {
         diagnostics.tunnel(1, "HTTP 200", success = true)
         diagnostics.finish()
         diagnostics.tcp(2, "запоздалый результат")
-        val report = VpnDiagnostics.report.value
+        val report = logs.joinToString("\n")
         assertTrue(report.contains("Выбран №2 · Test2"))
-        assertTrue(report.contains("TCP — порт доступен\nVPN — HTTP 503"))
-        assertTrue(report.contains("пропущен после выбора"))
-        assertTrue(report.contains("не прошёл отбор по TCP"))
+        assertTrue(report.contains("№1 TCP — порт доступен"))
+        assertTrue(report.contains("№1 VPN — HTTP 503"))
+        assertTrue(report.contains("По времени TCP — №1, №2, №3"))
+        assertTrue(report.contains("Проверки завершены, VPN остановлен"))
         assertFalse(report.contains("запоздалый"))
         assertTrue(logs.any { it.contains("Выбран №2") })
         for (secret in listOf(id, "mockKey", "vless://", "example.org")) {

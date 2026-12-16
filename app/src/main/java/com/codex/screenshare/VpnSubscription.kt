@@ -8,7 +8,7 @@ import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
-internal class VpnProblem(val description: String) : Exception()
+internal class VpnProblem(val description: String, val status: ShareStatus? = null) : Exception()
 
 internal object VpnSubscription {
     private const val LIMIT = 2 * 1024 * 1024
@@ -32,7 +32,8 @@ internal object VpnSubscription {
     internal fun validate(content: String): VpnProfiles.Catalog {
         val catalog = VpnProfiles.read(content)
         if (catalog.nodes.isEmpty()) {
-            throw VpnProblem("В подписке нет поддерживаемых узлов VLESS или Trojan с TLS/Reality")
+            throw VpnProblem("В подписке нет поддерживаемых узлов VLESS или Trojan с TLS/Reality",
+                if (content.isBlank()) ShareStatus.NO_SUBSCRIPTION else ShareStatus.SUBSCRIPTION_UNAVAILABLE)
         }
         return catalog
     }
@@ -53,10 +54,11 @@ internal object VpnSubscription {
             currentCoroutineContext().ensureActive()
             diagnostics.status("Подписка · HTTP $status")
             if (http.getHeaderField("x-hwid-limit-exceeded").toBoolean())
-                throw VpnProblem("Провайдер сообщил о превышении лимита устройств")
+                throw VpnProblem("Провайдер сообщил о превышении лимита устройств", ShareStatus.VPN_LIMIT)
             if (http.getHeaderField("x-hwid-not-supported").toBoolean())
                 throw VpnProblem("Провайдер не принял идентификатор устройства")
-            if (status != 200) throw VpnProblem("VPN-подписка недоступна (HTTP $status)")
+            if (status != 200) throw VpnProblem("VPN-подписка недоступна (HTTP $status)",
+                if (status == 404 || status == 410) ShareStatus.NO_SUBSCRIPTION else ShareStatus.SUBSCRIPTION_UNAVAILABLE)
             val content = http.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 val result = StringBuilder()
                 val buf = CharArray(8192)

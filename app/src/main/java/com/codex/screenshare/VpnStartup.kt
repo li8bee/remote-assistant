@@ -56,7 +56,7 @@ internal class VpnStartup(private val windowMs: Long = 30_000L) {
             currentCoroutineContext().ensureActive()
             if (captureUsed()) {
                 refreshed.getOrThrow()
-                throw VpnProblem("Подписка обновлена. Для повторного показа подтвердите захват экрана заново")
+                throw VpnProblem("Подписка обновлена. Для повторного показа подтвердите захват экрана заново", ShareStatus.NEW_CONSENT)
             }
             val profiles = refreshed.getOrElse { error ->
                 val saved = previous

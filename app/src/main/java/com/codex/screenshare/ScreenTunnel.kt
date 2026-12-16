@@ -32,7 +32,7 @@ internal class ScreenTunnel(private val service: ScreenShareService, private val
     suspend fun start(profiles: VpnProfiles.Catalog, serviceScope: CoroutineScope): Network {
         Seq.setContext(service.applicationContext)
         Libv2ray.initCoreEnv(service.filesDir.absolutePath, "")
-        val network = connectivity.activeNetwork ?: throw VpnProblem("Нет активного подключения к сети")
+        val network = connectivity.activeNetwork ?: throw VpnProblem("Нет активного подключения к сети", ShareStatus.NO_INTERNET)
         val order = VpnReachability.rank(serviceScope, profiles.nodes, diagnostics,
             tcp = { host, port -> VpnReachability.probe(network, host, port) },
             viaVpn = { profile -> Libv2ray.measureOutboundDelay(profile.config, SessionApi.HEALTH_URL) })
@@ -69,7 +69,7 @@ internal class ScreenTunnel(private val service: ScreenShareService, private val
             client.stopLoop()
             core = null
         }
-        throw VpnProblem("Сервер трансляции недоступен через VPN. Показ не начат")
+        throw VpnProblem("Сервер трансляции недоступен через VPN. Показ не начат", ShareStatus.NO_SERVER)
     }
 
     private suspend fun awaitVpn(): Network {
