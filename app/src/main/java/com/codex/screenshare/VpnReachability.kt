@@ -2,46 +2,114 @@ package com.codex.screenshare
 
 import android.net.Network
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.TimeUnit
 
-/** Probe each configured public endpoint once. Never use these times to rank profiles. */
 internal object VpnReachability {
-    suspend fun check(network: Network?, nodes: List<VpnProfiles.Profile>, report: VpnDiagnostics) = coroutineScope {
-        val slots = Semaphore(4)
+    const val SHORTLIST = 5
+
+    suspend fun rank(
+        serviceScope: CoroutineScope,
+        nodes: List<VpnProfiles.Profile>,
+        report: VpnDiagnostics,
+        tcp: (String, Int) -> Long,
+        viaVpn: (VpnProfiles.Profile) -> Long
+    ): List<Int> {
+        report.status("Измеряем время TCP-подключения…")
         val groups = nodes.indices.groupBy { nodes[it].host.lowercase() to nodes[it].port }
-        for ((endpoint, indices) in groups) launch(Dispatchers.IO) {
-            slots.withPermit {
-                ensureActive()
-                val result = try {
-                    if (network == null) "нет исходной сети"
-                    else probe(network, endpoint.first, endpoint.second)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (error: Exception) {
-                    VpnDiagnostics.failure(error)
-                }
-                ensureActive()
-                indices.forEach { report.tcp(it, result) }
+        val times = mutableMapOf<Int, Long>()
+        val results = measure(serviceScope, groups.keys, 12, 3000) { (host, port) -> tcp(host, port) }
+        for ((endpoint, indices) in groups) {
+            val result = results[endpoint]
+            val ms = result?.getOrNull()
+            val text = if (ms != null) "порт доступен, $ms мс" else failure(result)
+            for (index in indices) {
+                if (ms != null) times[index] = ms
+                report.tcp(index, text)
             }
+        }
+        if (times.isEmpty()) throw VpnProblem("Нет доступных VPN-узлов. Проверьте подключение и повторите запуск")
+        val shortlist = times.keys.sortedWith(compareBy<Int> { times[it] }.thenBy { it }).take(SHORTLIST)
+        report.shortlist(shortlist)
+        if (shortlist.size == 1) return shortlist
+
+        report.status("Сравниваем отклик сервера трансляции через VPN…")
+        val delays = measure(serviceScope, shortlist, SHORTLIST, 2500) { viaVpn(nodes[it]) }
+        for (index in shortlist) {
+            val result = delays[index]
+            val ms = result?.getOrNull()
+            report.delay(index, if (ms == null) failure(result) else "$ms мс")
+        }
+        // Stable sort preserves TCP order on ties. The real tunnel must still pass HTTPS health.
+        val order = shortlist.sortedBy { delays[it]?.getOrNull() ?: Long.MAX_VALUE }
+        report.order(order, delays.values.any { it.isSuccess })
+        return order
+    }
+
+    private fun failure(result: Result<Long>?): String =
+        result?.exceptionOrNull()?.let(VpnDiagnostics::failure) ?: "истекло время замера"
+
+    // DNS and native Xray calls can outlive cancellation. Keep a bounded wait in the broadcast
+    // job and let workers only deliver to this round's channel, never directly to the UI.
+    internal suspend fun <K> measure(
+        serviceScope: CoroutineScope, keys: Collection<K>, parallelism: Int, timeoutMs: Long,
+        probe: (K) -> Long
+    ): Map<K, Result<Long>> {
+        val events = Channel<Pair<K, Result<Long>>>(keys.size)
+        val slots = Semaphore(parallelism)
+        val workers = serviceScope.launch(Dispatchers.IO) {
+            for (key in keys) launch {
+                slots.withPermit {
+                    ensureActive()
+                    val value = try {
+                        val ms = probe(key)
+                        if (ms < 0) throw VpnProblem("нет отклика")
+                        Result.success(ms)
+                    } catch (error: CancellationException) {
+                        throw error
+                    } catch (error: Exception) {
+                        Result.failure(error)
+                    } catch (error: UnsatisfiedLinkError) {
+                        Result.failure(error)
+                    }
+                    ensureActive()
+                    events.trySend(key to value)
+                }
+            }
+        }
+        val values = mutableMapOf<K, Result<Long>>()
+        try {
+            withTimeoutOrNull(timeoutMs) {
+                repeat(keys.size) {
+                    val (key, result) = events.receive()
+                    values[key] = result
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            return values
+        } finally {
+            workers.cancel()
+            events.cancel()
         }
     }
 
-    private fun probe(network: Network, host: String, port: Int): String {
+    internal fun probe(network: Network, host: String, port: Int): Long {
         val address = network.getAllByName(host).firstOrNull(::publicAddress)
-            ?: return "нет публичного адреса, пропущено"
+            ?: throw VpnProblem("нет публичного адреса, пропущено")
         network.socketFactory.createSocket().use { socket ->
             val start = System.nanoTime()
-            socket.connect(InetSocketAddress(address, port), 2500)
-            val ms = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
-            return "порт доступен, $ms мс"
+            socket.connect(InetSocketAddress(address, port), 1500)
+            return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start)
         }
     }
 

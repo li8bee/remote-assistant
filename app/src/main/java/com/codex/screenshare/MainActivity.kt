@@ -52,7 +52,7 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setPadding(margin, margin * 2, margin, margin)
         }
-        root.addView(TextView(this).apply { text = "Трансляция экрана"; textSize = 26f })
+        root.addView(TextView(this).apply { setText(R.string.app_name); textSize = 26f })
         root.addView(TextView(this).apply {
             text = "Специалист увидит содержимое экрана без звука. " +
                 "На время показа включится VPN для связи с сервером. Другой VPN отключится. " +

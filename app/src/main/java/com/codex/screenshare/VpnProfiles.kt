@@ -12,13 +12,10 @@ internal object VpnProfiles {
     const val MTU = 1400
 
     private const val MAX_PROFILES = 64
-    const val MAX_ATTEMPTS = 3
 
     // Keep the credential-bearing JSON out of generated toString() methods.
     class Profile(val host: String, val port: Int, val label: String, val config: String)
-    class Catalog(val nodes: List<Profile>, val skipped: Int, val duplicates: Int, val truncated: Boolean) {
-        val candidates get() = nodes.take(MAX_ATTEMPTS)
-    }
+    class Catalog(val nodes: List<Profile>, val skipped: Int, val duplicates: Int, val truncated: Boolean)
 
     fun read(body: String): Catalog {
         val text = body.trim().removePrefix("\uFEFF")

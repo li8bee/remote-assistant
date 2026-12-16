@@ -6,6 +6,7 @@ import android.net.NetworkCapabilities
 import android.os.ParcelFileDescriptor
 import go.Seq
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -28,12 +29,19 @@ internal class ScreenTunnel(private val service: ScreenShareService, private val
         override fun onEmitStatus(code: Long, message: String?) = 0L
     }
 
-    suspend fun start(profiles: VpnProfiles.Catalog): Network {
+    suspend fun start(profiles: VpnProfiles.Catalog, serviceScope: CoroutineScope): Network {
         Seq.setContext(service.applicationContext)
         Libv2ray.initCoreEnv(service.filesDir.absolutePath, "")
+        val network = connectivity.activeNetwork ?: throw VpnProblem("Нет активного подключения к сети")
+        val order = VpnReachability.rank(serviceScope, profiles.nodes, diagnostics,
+            tcp = { host, port -> VpnReachability.probe(network, host, port) },
+            viaVpn = { profile -> Libv2ray.measureOutboundDelay(profile.config, SessionApi.HEALTH_URL) })
+        currentCoroutineContext().ensureActive()
+        diagnostics.status("Проверка выбранного маршрута через VPN…")
         tun = service.openTunnel() ?: throw VpnProblem("Android не разрешил создать VPN")
         val vpn = awaitVpn()
-        for ((index, profile) in profiles.candidates.withIndex()) {
+        for (index in order) {
+            val profile = profiles.nodes[index]
             currentCoroutineContext().ensureActive()
             diagnostics.tunnel(index, "проверка…")
             val client = Libv2ray.newCoreController(callbacks)

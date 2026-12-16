@@ -4,6 +4,9 @@ import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 import java.util.Base64
+import kotlinx.coroutines.runBlocking
+import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 class VpnProfilesTest {
     private val id = "12345678-1234-4321-80ab-0123456789ab"
@@ -40,13 +43,79 @@ class VpnProfilesTest {
         }
     }
 
-    @Test fun limitsCandidates() {
-        val lines = (1..10).joinToString("\n") { link.replace("node.", "node$it.") }
-        val catalog = VpnProfiles.read(lines)
-        assertEquals(10, catalog.nodes.size)
-        assertEquals(listOf("node1.example.org", "node2.example.org", "node3.example.org"),
-            catalog.candidates.map { it.host })
-        assertFalse(catalog.truncated)
+    private fun catalog(count: Int) = VpnProfiles.read((1..count).joinToString("\n") {
+        link.replace("node.", "node$it.").replace("#Test", "#Test$it")
+    })
+
+    @Test fun comparesRealRouteDelayAmongFastestTcpProfiles() = runBlocking {
+        val catalog = catalog(10)
+        val diagnostics = VpnDiagnostics {}
+        diagnostics.catalog(catalog)
+        val times = listOf(50L, 60L, 70L, 80L, 90L, 40L, 30L, 20L, 10L, 8L)
+        val order = VpnReachability.rank(this, catalog.nodes, diagnostics, { host, _ ->
+            times[catalog.nodes.indexOfFirst { it.host == host }]
+        }, { profile ->
+            when (catalog.nodes.indexOf(profile)) {
+                9 -> throw SocketTimeoutException()
+                8 -> 200L
+                7 -> 75L
+                6 -> 75L
+                5 -> 35L
+                else -> error("outside shortlist")
+            }
+        })
+        assertEquals(listOf(5, 7, 6, 8, 9), order)
+        diagnostics.tunnel(order.first(), "HTTP 503")
+        diagnostics.tunnel(order[1], "HTTP 200", success = true)
+        val report = VpnDiagnostics.report.value
+        assertTrue(report.contains("Выбран №8 · Test8"))
+        assertTrue(report.contains("Отклик через VPN — 75 мс"))
+    }
+
+    @Test fun fallsBackToStableTcpOrderAndSkipsFailedPorts() = runBlocking {
+        val catalog = catalog(4)
+        val diagnostics = VpnDiagnostics {}
+        diagnostics.catalog(catalog)
+        val order = VpnReachability.rank(this, catalog.nodes, diagnostics, { host, _ ->
+            when (host) {
+                "node1.example.org" -> throw SocketTimeoutException()
+                "node2.example.org" -> 60L
+                else -> 15L
+            }
+        }, { -1L })
+        assertEquals(listOf(2, 3, 1), order)
+    }
+
+    @Test fun measuresSharedEndpointsOnceButComparesDifferentTransports() = runBlocking {
+        val catalog = VpnProfiles.read(link + "\n" + link.replace("type=tcp", "type=ws"))
+        val diagnostics = VpnDiagnostics {}
+        diagnostics.catalog(catalog)
+        val probes = AtomicInteger()
+        val order = VpnReachability.rank(this, catalog.nodes, diagnostics, { _, _ ->
+            probes.incrementAndGet()
+            10L
+        }, { if (it.label.contains("ws/")) 20L else 100L })
+        assertEquals(1, probes.get())
+        assertEquals(listOf(1, 0), order)
+    }
+
+    @Test fun noOpenPortStopsBeforeVpn() = runBlocking {
+        val catalog = catalog(3)
+        val diagnostics = VpnDiagnostics {}
+        diagnostics.catalog(catalog)
+        val failure = runCatching {
+            VpnReachability.rank(this, catalog.nodes, diagnostics, { _, _ -> throw SocketTimeoutException() },
+                { error("unexpected vpn") })
+        }.exceptionOrNull()
+        assertTrue(failure is VpnProblem)
+    }
+
+    @Test fun timeoutUsesOnlyMeasurementsAlreadyReceived() = runBlocking {
+        val values = VpnReachability.measure(this, listOf(1, 2), 2, 200) {
+            if (it == 1) Thread.sleep(450)
+            25L
+        }
+        assertEquals(setOf(2), values.keys)
     }
 
     @Test fun labelsAreDecodedAndDoNotExposeCredentials() {
@@ -74,6 +143,7 @@ class VpnProfilesTest {
             link.replace("node.", "node$it.").replace("#Test", "#Test$it")
         }))
         diagnostics.tcp(0, "порт доступен")
+        diagnostics.shortlist(listOf(0, 1, 2))
         diagnostics.tunnel(0, "HTTP 503")
         diagnostics.tunnel(1, "HTTP 200", success = true)
         diagnostics.finish()
@@ -82,7 +152,7 @@ class VpnProfilesTest {
         assertTrue(report.contains("Выбран №2 · Test2"))
         assertTrue(report.contains("TCP — порт доступен\nVPN — HTTP 503"))
         assertTrue(report.contains("пропущен после выбора"))
-        assertTrue(report.contains("вне первых 3"))
+        assertTrue(report.contains("не прошёл отбор по TCP"))
         assertFalse(report.contains("запоздалый"))
         assertTrue(logs.any { it.contains("Выбран №2") })
         for (secret in listOf(id, "mockKey", "vless://", "example.org")) {

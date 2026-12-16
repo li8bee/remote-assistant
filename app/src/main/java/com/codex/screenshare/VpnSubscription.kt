@@ -2,6 +2,8 @@ package com.codex.screenshare
 
 import android.content.Context
 import android.provider.Settings
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
@@ -20,7 +22,22 @@ internal object VpnSubscription {
             .joinToString("") { "%02x".format(it) }
     }
 
-    fun load(context: Context, diagnostics: VpnDiagnostics): VpnProfiles.Catalog {
+    fun cached(context: Context): VpnProfiles.Catalog? = try {
+        VpnCache.forApp(context).read()
+    } catch (error: Exception) {
+        DebugLog.e(context, "[VPN] Сохранённая подписка недоступна или изменилась", error)
+        null
+    }
+
+    internal fun validate(content: String): VpnProfiles.Catalog {
+        val catalog = VpnProfiles.read(content)
+        if (catalog.nodes.isEmpty()) {
+            throw VpnProblem("В подписке нет поддерживаемых узлов VLESS или Trojan с TLS/Reality")
+        }
+        return catalog
+    }
+
+    suspend fun download(context: Context, diagnostics: VpnDiagnostics): VpnProfiles.Catalog {
         val url = URL(BuildConfig.VPN_SUBSCRIPTION)
         require(url.protocol == "https" && url.userInfo == null)
         val http = url.openConnection() as HttpsURLConnection
@@ -33,6 +50,7 @@ internal object VpnSubscription {
             http.setRequestProperty("x-hwid", deviceKey(context, url.host))
             http.setRequestProperty("x-device-os", "Android")
             val status = http.responseCode
+            currentCoroutineContext().ensureActive()
             diagnostics.status("Подписка · HTTP $status")
             if (http.getHeaderField("x-hwid-limit-exceeded").toBoolean())
                 throw VpnProblem("Провайдер сообщил о превышении лимита устройств")
@@ -43,6 +61,7 @@ internal object VpnSubscription {
                 val result = StringBuilder()
                 val buf = CharArray(8192)
                 while (true) {
+                    currentCoroutineContext().ensureActive()
                     val count = reader.read(buf)
                     if (count < 0) break
                     if (result.length + count > LIMIT) throw VpnProblem("Превышен размер VPN-подписки")
@@ -50,10 +69,14 @@ internal object VpnSubscription {
                 }
                 result.toString()
             }
-            val catalog = VpnProfiles.read(content)
-            diagnostics.catalog(catalog)
-            if (catalog.nodes.isEmpty()) {
-                throw VpnProblem("В подписке нет поддерживаемых узлов VLESS или Trojan с TLS/Reality")
+            val catalog = validate(content)
+            currentCoroutineContext().ensureActive()
+            try {
+                VpnCache.forApp(context).save(content)
+                diagnostics.status("Подписка сохранена на устройстве")
+            } catch (error: Exception) {
+                DebugLog.e(context, "[VPN] Сохранение подписки", error)
+                diagnostics.status("Не удалось сохранить подписку. Используем загруженные профили")
             }
             return catalog
         } finally {

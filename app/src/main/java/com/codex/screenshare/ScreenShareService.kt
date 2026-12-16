@@ -6,7 +6,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.net.VpnService
-import android.net.ConnectivityManager
 import android.net.Network
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -75,7 +74,7 @@ class ScreenShareService : VpnService() {
         val stop = PendingIntent.getService(this, 1, stopIntent(this), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_screen)
-            .setContentTitle("Трансляция экрана · VPN")
+            .setContentTitle(getString(R.string.notification_title, getString(R.string.app_name)))
             .setContentText(message)
             .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .addAction(Notification.Action.Builder(null, "Остановить", stop).build())
@@ -98,7 +97,7 @@ class ScreenShareService : VpnService() {
         }
         try {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
-                NotificationChannel(CHANNEL, "Трансляция экрана", NotificationManager.IMPORTANCE_LOW)
+                NotificationChannel(CHANNEL, getString(R.string.screen_share_channel), NotificationManager.IMPORTANCE_LOW)
             )
             startForeground(NOTIFICATION_ID, notification("Подключение к VPN…"))
             job = scope.launch(start = CoroutineStart.LAZY) { broadcast(data) }
@@ -124,25 +123,22 @@ class ScreenShareService : VpnService() {
         job?.cancel()
     }
 
-    private suspend fun broadcast(data: Intent) {
-        val diagnostics = VpnDiagnostics { DebugLog.i(this, it) }
-        val tunnel = ScreenTunnel(this, diagnostics)
-        var checks: Job? = null
-        var vpn: Network? = null
-        var session: SessionApi.Session? = null
-        var room: Room? = null
-        var observer: Job? = null
-        var published = false
-        try {
-            if (prepare(this) != null) throw VpnProblem("Требуется разрешение на VPN")
-            progress("Получение VPN-подписки…")
-            diagnostics.status("Загрузка подписки…")
-            val profiles = withContext(Dispatchers.IO) { VpnSubscription.load(this@ScreenShareService, diagnostics) }
-            val upstream = getSystemService(ConnectivityManager::class.java).activeNetwork
-            checks = scope.launch { VpnReachability.check(upstream, profiles.nodes, diagnostics) }
-            diagnostics.status("Проверка подключения через VPN…")
-            progress("Подключение к VPN и проверка сервера…")
-            val network = withContext(Dispatchers.IO) { tunnel.start(profiles) }
+    private inner class Attempt(private val diagnostics: VpnDiagnostics) {
+        private val tunnel = ScreenTunnel(this@ScreenShareService, diagnostics)
+        private var vpn: Network? = null
+        private var session: SessionApi.Session? = null
+        private var room: Room? = null
+        private var observer: Job? = null
+        private var published = false
+        private var closing = false
+        var captureUsed = false
+            private set
+
+        suspend fun connect(profiles: VpnProfiles.Catalog, data: Intent) {
+            currentCoroutineContext().ensureActive()
+            diagnostics.catalog(profiles)
+            progress("Выбор VPN по времени отклика…")
+            val network = withContext(Dispatchers.IO) { tunnel.start(profiles, scope) }
             vpn = network
             diagnostics.status("Сервер трансляции доступен через VPN")
             progress("VPN подключён")
@@ -152,8 +148,7 @@ class ScreenShareService : VpnService() {
             currentCoroutineContext().ensureActive()
             val credentials = checkNotNull(session)
             if (credentials.url.removeSuffix("/") != SessionApi.SIGNAL_URL || credentials.token.isBlank()) {
-                reason = "Сервер вернул неожиданный адрес LiveKit или пустой токен"
-                return
+                throw VpnProblem("Сервер вернул неожиданный адрес LiveKit или пустой токен")
             }
             progress("Сессия создана (201). Подключение к LiveKit…")
             val live = LiveKit.create(applicationContext, overrides = LiveKitOverrides(
@@ -169,16 +164,14 @@ class ScreenShareService : VpnService() {
             observer = scope.launch {
                 live.events.collect { event ->
                     when (event) {
-                        is RoomEvent.Disconnected -> stop("Соединение с LiveKit завершено")
+                        is RoomEvent.Disconnected -> if (published && !closing) stop("Соединение с LiveKit завершено")
                         is RoomEvent.Reconnecting -> progress("Восстановление связи…")
                         is RoomEvent.Reconnected -> if (published) progress("Трансляция активна")
                         else -> Unit
                     }
                 }
             }
-            withTimeout(25000) {
-                live.connect(SessionApi.SIGNAL_URL, credentials.token, ConnectOptions(autoSubscribe = false))
-            }
+            live.connect(SessionApi.SIGNAL_URL, credentials.token, ConnectOptions(autoSubscribe = false))
             currentCoroutineContext().ensureActive()
             check(getSystemService(PowerManager::class.java).isInteractive)
             progress("LiveKit подключён. Публикация экрана…")
@@ -187,34 +180,17 @@ class ScreenShareService : VpnService() {
                 mediaProjectionPermissionResultData = data,
                 notificationId = NOTIFICATION_ID,
                 notification = notification("Идёт показ экрана без звука"),
-                onStop = { scope.launch { stop("Захват экрана завершён") } }
+                onStop = { scope.launch { if (!closing) stop("Захват экрана завершён") } }
             )
-            published = withTimeout(20000) { live.localParticipant.setScreenShareEnabled(true, params) }
+            captureUsed = true
+            published = live.localParticipant.setScreenShareEnabled(true, params)
             check(published)
-            progress("Трансляция активна")
-            awaitCancellation()
-        } catch (error: TimeoutCancellationException) {
-            reason = "Время подключения истекло"
-        } catch (error: CancellationException) {
-            throw error
-        } catch (error: LinkageError) {
-            DebugLog.e(this, "Загрузка библиотеки", error)
-            reason = "Библиотека несовместима с устройством"
-            if (vpn == null) diagnostics.status(reason)
-        } catch (error: Exception) {
-            DebugLog.e(this, state.value.message, error)
-            if (vpn == null) diagnostics.status(VpnDiagnostics.failure(error))
-            reason = when (error) {
-                is VpnProblem -> error.description
-                is SessionApi.Failure -> "Сервер отклонил запрос (HTTP ${error.status})"
-                is SSLException -> "Не удалось проверить защищённое соединение"
-                is java.io.IOException -> "Ошибка сети. Проверьте подключение"
-                else -> "Ошибка на этапе «${state.value.message}» (${error.javaClass.simpleName})"
-            }
-        } finally {
-            checks?.cancel()
+        }
+
+        suspend fun close() {
+            if (closing) return
+            closing = true
             observer?.cancel()
-            current.value = Status("Остановка…", active = true, stopping = true)
             withContext(NonCancellable) {
                 room?.let { live ->
                     runCatching { live.disconnect() }.onFailure { DebugLog.e(this@ScreenShareService, "Отключение", it) }
@@ -227,10 +203,76 @@ class ScreenShareService : VpnService() {
                             .onFailure { DebugLog.e(this@ScreenShareService, "DELETE", it) }
                     }
                 }
-                withContext(Dispatchers.IO) {
-                    tunnel.close()
-                    diagnostics.finish()
-                }
+                withContext(Dispatchers.IO) { tunnel.close() }
+            }
+        }
+    }
+
+    private suspend fun broadcast(data: Intent) {
+        val diagnostics = VpnDiagnostics { DebugLog.i(this, it) }
+        var attempt: Attempt? = null
+        var refreshing = false
+        try {
+            if (prepare(this) != null) throw VpnProblem("Требуется разрешение на VPN")
+            VpnStartup().start(
+                cached = {
+                    progress("Проверка сохранённой подписки…")
+                    diagnostics.status("Поиск сохранённых профилей…")
+                    withContext(Dispatchers.IO) { VpnSubscription.cached(this@ScreenShareService) }
+                        ?.also { diagnostics.status("Используем сохранённую подписку") }
+                },
+                download = { refresh ->
+                    refreshing = refresh
+                    val message = if (refresh) "Прошло 30 секунд. Обновляем VPN-подписку…"
+                        else "Нет сохранённых профилей. Загружаем подписку…"
+                    progress(message)
+                    diagnostics.status(message)
+                    withContext(Dispatchers.IO) { VpnSubscription.download(this@ScreenShareService, diagnostics) }
+                },
+                connect = { profiles ->
+                    currentCoroutineContext().ensureActive()
+                    val next = Attempt(diagnostics)
+                    attempt = next
+                    next.connect(profiles, data)
+                },
+                failed = { error ->
+                    val detail = error?.let { VpnDiagnostics.failure(it) } ?: "истекли 30 секунд"
+                    if (error != null) DebugLog.e(this, state.value.message, error)
+                    if (!refreshing) progress("Показ не начат ($detail). Повторим запрос через 30 секунд от запуска")
+                    attempt?.close()
+                },
+                fallback = { error ->
+                    DebugLog.e(this, "[VPN] Обновление не удалось", error)
+                    diagnostics.status("Нет связи с провайдером. Повторяем с сохранёнными профилями")
+                },
+                captureUsed = { attempt?.captureUsed == true }
+            )
+            progress("Трансляция активна")
+            awaitCancellation()
+        } catch (error: TimeoutCancellationException) {
+            reason = "После обновления не удалось начать показ за 30 секунд"
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: LinkageError) {
+            DebugLog.e(this, "Загрузка библиотеки", error)
+            reason = "Библиотека несовместима с устройством"
+        } catch (error: Exception) {
+            currentCoroutineContext().ensureActive()
+            DebugLog.e(this, state.value.message, error)
+            diagnostics.status(VpnDiagnostics.failure(error))
+            reason = when (error) {
+                is VpnProblem -> error.description
+                is SessionApi.Failure -> "Сервер отклонил запрос (HTTP ${error.status})"
+                is SSLException -> "Не удалось проверить защищённое соединение"
+                is java.io.IOException -> if (attempt == null) "Не удалось загрузить VPN-подписку. Проверьте доступ к провайдеру"
+                    else "Ошибка сети. Проверьте подключение"
+                else -> "Ошибка на этапе «${state.value.message}» (${error.javaClass.simpleName})"
+            }
+        } finally {
+            current.value = Status("Остановка…", active = true, stopping = true)
+            withContext(NonCancellable) {
+                attempt?.close()
+                diagnostics.finish()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 job = null
                 idle(this@ScreenShareService, reason)
@@ -249,7 +291,7 @@ class ScreenShareService : VpnService() {
     }
 
     internal fun openTunnel(): ParcelFileDescriptor? = Builder()
-        .setSession("Трансляция экрана")
+        .setSession(getString(R.string.app_name))
         .setMtu(VpnProfiles.MTU)
         .addAddress(ScreenTunnel.ADDRESS, 32)
         .addAllowedApplication(packageName)

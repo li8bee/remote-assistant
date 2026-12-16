@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Помощь внука!</string>
+    <string name="notification_title">%1$s · Показ экрана через VPN</string>
+    <string name="screen_share_channel">Показ экрана</string>
+</resources>
