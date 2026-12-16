@@ -1,5 +1,6 @@
 package com.codex.screenshare
 
+import android.net.Network
 import org.json.JSONObject
 import java.io.IOException
 import java.net.URL
@@ -7,13 +8,15 @@ import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
 internal object SessionApi {
-    private const val HOST = "192.0.2.10:5173"
+    const val SERVER_IP = "192.0.2.10"
+    private const val HOST = "$SERVER_IP:5173"
+    const val HEALTH_URL = "https://$HOST/api/health"
     const val SIGNAL_URL = "wss://$HOST"
     class Session(val id: UUID, val control: String, val token: String, val url: String)
     class Failure(val status: Int) : IOException()
 
-    private fun connection(method: String, suffix: String, timeout: Int) =
-        (URL("https://$HOST/api/sessions$suffix").openConnection() as HttpsURLConnection).apply {
+    private fun connection(network: Network, method: String, suffix: String, timeout: Int) =
+        (network.openConnection(URL("https://$HOST/api/sessions$suffix")) as HttpsURLConnection).apply {
             requestMethod = method
             connectTimeout = timeout
             readTimeout = timeout
@@ -22,12 +25,12 @@ internal object SessionApi {
             setRequestProperty("X-Screen-Request", "1")
         }
 
-    fun create(): Session {
+    fun create(network: Network): Session {
         val body = JSONObject()
             .put("name", "Android " + UUID.randomUUID().toString().take(6))
             .put("accessCode", BuildConfig.ACCESS_CODE)
             .toString().toByteArray()
-        val http = connection("POST", "", 10000)
+        val http = connection(network, "POST", "", 10000)
         try {
             http.doOutput = true
             http.setFixedLengthStreamingMode(body.size)
@@ -43,8 +46,8 @@ internal object SessionApi {
         }
     }
 
-    fun delete(session: Session): Int {
-        val http = connection("DELETE", "/${session.id}", 3500)
+    fun delete(network: Network, session: Session): Int {
+        val http = connection(network, "DELETE", "/${session.id}", 3500)
         try {
             http.setRequestProperty("Authorization", "Bearer ${session.control}")
             return http.responseCode

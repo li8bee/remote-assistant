@@ -1,16 +1,48 @@
 plugins { id 'com.android.application'; id 'org.jetbrains.kotlin.android' }
 
+def privateVpn = new Properties()
+def vpnFile = rootProject.file('vpn.properties')
+if (vpnFile.isFile()) vpnFile.withInputStream { privateVpn.load(it) }
+
+// The upstream Android binding is distributed as a GitHub release, outside Maven.
+def coreAar = layout.buildDirectory.file('vpn/libv2ray-26.12.11.aar')
+def fetchCore = tasks.register('prepareVpnCore') {
+    def expected = '228e169a49c44a7f49474c8eff900201c035f2e1abe16088dfeeaee491544d20'
+    inputs.property('sha256', expected)
+    outputs.file(coreAar)
+    outputs.upToDateWhen { false }
+    doLast {
+        def target = coreAar.get().asFile
+        def digest = { file ->
+            def md = java.security.MessageDigest.getInstance('SHA-256')
+            file.withInputStream { stream -> stream.eachByte(65536) { buffer, size -> md.update(buffer, 0, size) } }
+            md.digest().encodeHex().toString()
+        }
+        if (target.exists() && digest(target) == expected) return
+        if (gradle.startParameter.offline) throw new GradleException('VPN library missing or damaged. Run prepareVpnCore online.')
+        def temp = new File(temporaryDir, 'libv2ray.aar')
+        def source = new URL('https://github.com/2dust/AndroidLibXrayLite/releases/download/v26.12.11/libv2ray.aar').openConnection()
+        source.connectTimeout = 15000
+        source.readTimeout = 90000
+        source.inputStream.withCloseable { input -> temp.withOutputStream { it << input } }
+        if (digest(temp) != expected) throw new GradleException('Invalid AndroidLibXrayLite SHA-256')
+        java.nio.file.Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+}
+
 android { namespace 'com.codex.screenshare'; compileSdk 36
     defaultConfig {
         applicationId 'com.codex.screenshare'
         minSdk 26
         targetSdk 35
-        versionCode 4
-        versionName '0.2.2'
+        versionCode 6
+        versionName '0.3.1'
+        buildConfigField 'String', 'VPN_SUBSCRIPTION', '""'
         buildConfigField 'String', 'ACCESS_CODE', '""'
     }
     buildTypes {
         debug {
+            buildConfigField 'String', 'VPN_SUBSCRIPTION', groovy.json.JsonOutput.toJson(privateVpn.getProperty('subscriptionUrl', ''))
             buildConfigField 'String', 'ACCESS_CODE', groovy.json.JsonOutput.toJson(project.findProperty('ACCESS_CODE') ?: '')
         }
     }
@@ -20,6 +52,9 @@ android { namespace 'com.codex.screenshare'; compileSdk 36
 }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
+    implementation files(coreAar).builtBy(fetchCore)
     implementation 'io.livekit:livekit-android:2.32.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
     implementation 'androidx.activity:activity-ktx:1.9.3'

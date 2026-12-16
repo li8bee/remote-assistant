@@ -5,12 +5,14 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
-import android.app.Service
+import android.net.VpnService
+import android.net.ConnectivityManager
+import android.net.Network
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.IBinder
+import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import androidx.core.content.IntentCompat
 import io.livekit.android.AudioOptions
@@ -28,7 +30,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import javax.net.ssl.SSLException
 
-class ScreenShareService : Service() {
+class ScreenShareService : VpnService() {
     data class Status(val message: String, val active: Boolean = false, val stopping: Boolean = false)
 
     companion object {
@@ -73,7 +75,7 @@ class ScreenShareService : Service() {
         val stop = PendingIntent.getService(this, 1, stopIntent(this), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_screen)
-            .setContentTitle("Трансляция экрана")
+            .setContentTitle("Трансляция экрана · VPN")
             .setContentText(message)
             .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .addAction(Notification.Action.Builder(null, "Остановить", stop).build())
@@ -89,7 +91,7 @@ class ScreenShareService : Service() {
         }
         if (job != null) return START_NOT_STICKY
         val data = intent?.let { IntentCompat.getParcelableExtra(it, DATA, Intent::class.java) }
-        if (data == null || BuildConfig.ACCESS_CODE.isBlank()) {
+        if (data == null || BuildConfig.ACCESS_CODE.isBlank() || BuildConfig.VPN_SUBSCRIPTION.isBlank()) {
             idle(this, if (data == null) "Нет согласия Android" else "Не настроен код подключения")
             stopSelf()
             return START_NOT_STICKY
@@ -98,7 +100,7 @@ class ScreenShareService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "Трансляция экрана", NotificationManager.IMPORTANCE_LOW)
             )
-            startForeground(NOTIFICATION_ID, notification("Подключение к серверу…"))
+            startForeground(NOTIFICATION_ID, notification("Подключение к VPN…"))
             job = scope.launch(start = CoroutineStart.LAZY) { broadcast(data) }
             job?.start()
         } catch (error: Exception) {
@@ -123,14 +125,30 @@ class ScreenShareService : Service() {
     }
 
     private suspend fun broadcast(data: Intent) {
+        val diagnostics = VpnDiagnostics { DebugLog.i(this, it) }
+        val tunnel = ScreenTunnel(this, diagnostics)
+        var checks: Job? = null
+        var vpn: Network? = null
         var session: SessionApi.Session? = null
         var room: Room? = null
         var observer: Job? = null
         var published = false
         try {
+            if (prepare(this) != null) throw VpnProblem("Требуется разрешение на VPN")
+            progress("Получение VPN-подписки…")
+            diagnostics.status("Загрузка подписки…")
+            val profiles = withContext(Dispatchers.IO) { VpnSubscription.load(this@ScreenShareService, diagnostics) }
+            val upstream = getSystemService(ConnectivityManager::class.java).activeNetwork
+            checks = scope.launch { VpnReachability.check(upstream, profiles.nodes, diagnostics) }
+            diagnostics.status("Проверка подключения через VPN…")
+            progress("Подключение к VPN и проверка сервера…")
+            val network = withContext(Dispatchers.IO) { tunnel.start(profiles) }
+            vpn = network
+            diagnostics.status("Сервер трансляции доступен через VPN")
+            progress("VPN подключён")
             progress("Создание сессии…")
             // Remember a successful POST even if the user stops while the response is in flight.
-            withContext(Dispatchers.IO) { session = SessionApi.create() }
+            withContext(Dispatchers.IO) { session = SessionApi.create(network) }
             currentCoroutineContext().ensureActive()
             val credentials = checkNotNull(session)
             if (credentials.url.removeSuffix("/") != SessionApi.SIGNAL_URL || credentials.token.isBlank()) {
@@ -179,15 +197,22 @@ class ScreenShareService : Service() {
             reason = "Время подключения истекло"
         } catch (error: CancellationException) {
             throw error
+        } catch (error: LinkageError) {
+            DebugLog.e(this, "Загрузка библиотеки", error)
+            reason = "Библиотека несовместима с устройством"
+            if (vpn == null) diagnostics.status(reason)
         } catch (error: Exception) {
             DebugLog.e(this, state.value.message, error)
+            if (vpn == null) diagnostics.status(VpnDiagnostics.failure(error))
             reason = when (error) {
+                is VpnProblem -> error.description
                 is SessionApi.Failure -> "Сервер отклонил запрос (HTTP ${error.status})"
                 is SSLException -> "Не удалось проверить защищённое соединение"
                 is java.io.IOException -> "Ошибка сети. Проверьте подключение"
                 else -> "Ошибка на этапе «${state.value.message}» (${error.javaClass.simpleName})"
             }
         } finally {
+            checks?.cancel()
             observer?.cancel()
             current.value = Status("Остановка…", active = true, stopping = true)
             withContext(NonCancellable) {
@@ -195,14 +220,18 @@ class ScreenShareService : Service() {
                     runCatching { live.disconnect() }.onFailure { DebugLog.e(this@ScreenShareService, "Отключение", it) }
                     runCatching { live.release() }.onFailure { DebugLog.e(this@ScreenShareService, "Освобождение", it) }
                 }
-                stopForeground(STOP_FOREGROUND_REMOVE)
                 session?.let { created ->
                     withContext(Dispatchers.IO) {
-                        runCatching { SessionApi.delete(created) }
+                        runCatching { SessionApi.delete(checkNotNull(vpn), created) }
                             .onSuccess { DebugLog.i(this@ScreenShareService, "DELETE HTTP $it") }
                             .onFailure { DebugLog.e(this@ScreenShareService, "DELETE", it) }
                     }
                 }
+                withContext(Dispatchers.IO) {
+                    tunnel.close()
+                    diagnostics.finish()
+                }
+                stopForeground(STOP_FOREGROUND_REMOVE)
                 job = null
                 idle(this@ScreenShareService, reason)
                 if (!destroyed) stopSelf()
@@ -219,5 +248,16 @@ class ScreenShareService : Service() {
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent?): IBinder? = null
+    internal fun openTunnel(): ParcelFileDescriptor? = Builder()
+        .setSession("Трансляция экрана")
+        .setMtu(VpnProfiles.MTU)
+        .addAddress(ScreenTunnel.ADDRESS, 32)
+        .addAllowedApplication(packageName)
+        // Only the API, signalling and media IP. Upstream VPN sockets stay off this route.
+        .addRoute(SessionApi.SERVER_IP, 32)
+        .establish()
+
+    override fun onRevoke() {
+        scope.launch { stop("VPN отключён. Показ завершён") }
+    }
 }

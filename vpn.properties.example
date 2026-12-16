@@ -1,0 +1,2 @@
+# Copy to vpn.properties for private builds. Never distribute the resulting APK.
+subscriptionUrl=
