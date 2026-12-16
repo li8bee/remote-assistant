@@ -2,7 +2,6 @@ package com.codex.screenshare
 
 import android.content.res.ColorStateList
 import android.media.projection.MediaProjectionManager
-import android.net.VpnService
 import android.os.Bundle
 import android.view.View
 import android.widget.Button
@@ -92,12 +91,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun requestCapture() {
-        if (BuildConfig.VPN_SUBSCRIPTION.isBlank()) return cancelRequest(ShareStatus.NO_SUBSCRIPTION)
+        if (ScreenShareMode.missingSubscription()) return cancelRequest(ShareStatus.NO_SUBSCRIPTION)
         if (BuildConfig.ACCESS_CODE.isBlank()) return cancelRequest(ShareStatus.SERVER_DENIED)
         requesting = true
         render(ShareStatus.CONSENT)
         try {
-            val intent = VpnService.prepare(this)
+            val intent = ScreenShareMode.prepare(this)
             if (intent != null) vpnConsent.launch(intent) else launchCapture()
         } catch (error: Exception) {
             DebugLog.e(this, "Запрос VPN", error)

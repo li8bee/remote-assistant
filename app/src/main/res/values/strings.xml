@@ -1,11 +1,11 @@
 <resources>
     <string name="app_name">Помощь внука!</string>
-    <string name="notification_title">%1$s · Показ экрана через VPN</string>
+    <string name="notification_title">%1$s · Показ экрана</string>
     <string name="screen_share_channel">Показ экрана</string>
     <string name="share_start">Начать трансляцию</string>
     <string name="share_cancel">Отменить</string>
     <string name="share_stop">Остановить</string>
-    <string name="share_notice">Показ экрана без звука через VPN.\nДругой VPN отключится.</string>
+    <string name="share_notice">Показ экрана без звука.</string>
     <string name="ready">Готово к запуску</string>
     <string name="consent">Подтвердите запуск</string>
     <string name="connecting">Подключаемся…</string>

@@ -38,7 +38,7 @@ internal object VpnReachability {
                 report.tcp(index, text)
             }
         }
-        if (times.isEmpty()) throw VpnProblem("Нет доступных VPN-узлов. Проверьте подключение и повторите запуск")
+        if (times.isEmpty()) throw ShareProblem("Нет доступных VPN-узлов. Проверьте подключение и повторите запуск")
         val shortlist = times.keys.sortedWith(compareBy<Int> { times[it] }.thenBy { it }).take(SHORTLIST)
         report.shortlist(shortlist)
         if (shortlist.size == 1) return shortlist
@@ -73,7 +73,7 @@ internal object VpnReachability {
                     ensureActive()
                     val value = try {
                         val ms = probe(key)
-                        if (ms < 0) throw VpnProblem("нет отклика")
+                        if (ms < 0) throw ShareProblem("нет отклика")
                         Result.success(ms)
                     } catch (error: CancellationException) {
                         throw error
@@ -105,7 +105,7 @@ internal object VpnReachability {
 
     internal fun probe(network: Network, host: String, port: Int): Long {
         val address = network.getAllByName(host).firstOrNull(::publicAddress)
-            ?: throw VpnProblem("нет публичного адреса, пропущено")
+            ?: throw ShareProblem("нет публичного адреса, пропущено")
         network.socketFactory.createSocket().use { socket ->
             val start = System.nanoTime()
             socket.connect(InetSocketAddress(address, port), 1500)

@@ -12,7 +12,7 @@ internal class VpnDiagnostics(private val write: (String) -> Unit) {
             is UnknownHostException -> "ошибка DNS"
             is ConnectException -> "не удалось подключиться"
             is SSLException -> "ошибка TLS"
-            is VpnProblem -> error.description
+            is ShareProblem -> error.description
             else -> error.javaClass.simpleName
         }
     }

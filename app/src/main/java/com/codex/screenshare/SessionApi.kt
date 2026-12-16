@@ -15,8 +15,9 @@ internal object SessionApi {
     class Session(val id: UUID, val control: String, val token: String, val url: String)
     class Failure(val status: Int) : IOException()
 
-    private fun connection(network: Network, method: String, suffix: String, timeout: Int) =
-        (network.openConnection(URL("https://$HOST/api/sessions$suffix")) as HttpsURLConnection).apply {
+    private fun connection(network: Network?, method: String, suffix: String, timeout: Int): HttpsURLConnection {
+        val url = URL("https://$HOST/api/sessions$suffix")
+        return ((network?.openConnection(url) ?: url.openConnection()) as HttpsURLConnection).apply {
             requestMethod = method
             connectTimeout = timeout
             readTimeout = timeout
@@ -24,8 +25,9 @@ internal object SessionApi {
             useCaches = false
             setRequestProperty("X-Screen-Request", "1")
         }
+    }
 
-    fun create(network: Network): Session {
+    fun create(network: Network?): Session {
         val body = JSONObject()
             .put("name", "Android " + UUID.randomUUID().toString().take(6))
             .put("accessCode", BuildConfig.ACCESS_CODE)
@@ -46,7 +48,7 @@ internal object SessionApi {
         }
     }
 
-    fun delete(network: Network, session: Session): Int {
+    fun delete(network: Network?, session: Session): Int {
         val http = connection(network, "DELETE", "/${session.id}", 3500)
         try {
             http.setRequestProperty("Authorization", "Bearer ${session.control}")

@@ -37,7 +37,7 @@ class VpnStartupTest {
         val file = File(directory.root, "profiles.gcm")
         val cache = VpnCache(file, "url") { key }
         cache.save(raw)
-        assertThrows(VpnProblem::class.java) { VpnSubscription.validate("<html>failed</html>") }
+        assertThrows(ShareProblem::class.java) { VpnSubscription.validate("<html>failed</html>") }
         val unavailable = VpnCache(file, "url") { throw IOException("write failed") }
         assertThrows(IOException::class.java) { unavailable.save(raw.replace("a.example", "b.example")) }
         assertEquals("a.example.org", cache.read()!!.nodes.single().host)
@@ -113,7 +113,7 @@ class VpnStartupTest {
     @Test fun consumedProjectionIsNotReused() = runBlocking {
         val test = Scenario().apply { used = true }
         val failure = runCatching { test.start { throw IOException() } }.exceptionOrNull()
-        assertTrue(failure is VpnProblem)
+        assertTrue(failure is ShareProblem)
         assertEquals(listOf(true), test.requests)
         assertEquals(1, test.attempts.size)
     }

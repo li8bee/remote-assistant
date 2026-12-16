@@ -20,15 +20,13 @@ class ShareStatusTest {
         }
     }
 
-    @Test fun distinguishesProviderAndServerFailuresWithoutDisplayingTechnicalDetails() {
+    @Test fun distinguishesConnectionAndServerFailuresWithoutDisplayingTechnicalDetails() {
         val error = ConnectException("private address")
         assertEquals(ShareStatus.SUBSCRIPTION_UNAVAILABLE, ShareStatus.failure(error, ShareStatus.SUBSCRIPTION_UNAVAILABLE))
         assertEquals(ShareStatus.NO_SERVER, ShareStatus.failure(error, ShareStatus.NO_SERVER))
         assertEquals(ShareStatus.SERVER_DENIED, ShareStatus.failure(SessionApi.Failure(403), ShareStatus.NO_SERVER))
         assertEquals(ShareStatus.NO_SERVER, ShareStatus.failure(SessionApi.Failure(502), ShareStatus.NO_SERVER))
-        val unavailable = VpnProblem("HTTPS /api/health", ShareStatus.NO_SERVER)
+        val unavailable = ShareProblem("HTTPS /api/health", ShareStatus.NO_SERVER)
         assertEquals(ShareStatus.NO_SERVER, ShareStatus.failure(unavailable, ShareStatus.VPN_UNAVAILABLE))
-        val missing = assertThrows(VpnProblem::class.java) { VpnSubscription.validate(" ") }
-        assertEquals(ShareStatus.NO_SUBSCRIPTION, ShareStatus.failure(missing, ShareStatus.SUBSCRIPTION_UNAVAILABLE))
     }
 }

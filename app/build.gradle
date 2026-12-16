@@ -37,12 +37,19 @@ android { namespace 'com.codex.screenshare'; compileSdk 36
         targetSdk 35
         versionCode 10
         versionName '0.3.5'
-        buildConfigField 'String', 'VPN_SUBSCRIPTION', '""'
+
         buildConfigField 'String', 'ACCESS_CODE', '""'
+    }
+    flavorDimensions += 'transport'
+    productFlavors {
+        direct { dimension 'transport' }
+        vpn {
+            dimension 'transport'
+            buildConfigField 'String', 'VPN_SUBSCRIPTION', '""'
+        }
     }
     buildTypes {
         debug {
-            buildConfigField 'String', 'VPN_SUBSCRIPTION', groovy.json.JsonOutput.toJson(privateVpn.getProperty('subscriptionUrl', ''))
             buildConfigField 'String', 'ACCESS_CODE', groovy.json.JsonOutput.toJson(project.findProperty('ACCESS_CODE') ?: '')
         }
     }
@@ -54,9 +61,17 @@ android { namespace 'com.codex.screenshare'; compileSdk 36
 dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
-    implementation files(coreAar).builtBy(fetchCore)
+    vpnImplementation files(coreAar).builtBy(fetchCore)
     implementation 'io.livekit:livekit-android:2.32.0'
     implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
     implementation 'androidx.activity:activity-ktx:1.9.3'
     implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.7'
+}
+
+androidComponents {
+    onVariants(selector().withFlavor(new kotlin.Pair('transport', 'vpn')).withBuildType('debug')) { variant ->
+        // Only VPN debug APKs embed the local subscription URL.
+        variant.buildConfigFields.put('VPN_SUBSCRIPTION', new com.android.build.api.variant.BuildConfigField(
+            'String', groovy.json.JsonOutput.toJson(privateVpn.getProperty('subscriptionUrl', '')), null))
+    }
 }

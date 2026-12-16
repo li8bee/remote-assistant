@@ -1,0 +1,4 @@
+<resources>
+    <string name="notification_title">%1$s · Показ экрана через VPN</string>
+    <string name="share_notice">Показ экрана без звука через VPN.\nДругой VPN отключится. VPN-провайдер получит идентификатор приложения на этом устройстве.</string>
+</resources>

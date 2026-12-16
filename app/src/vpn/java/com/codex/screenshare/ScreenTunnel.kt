@@ -32,13 +32,13 @@ internal class ScreenTunnel(private val service: ScreenShareService, private val
     suspend fun start(profiles: VpnProfiles.Catalog, serviceScope: CoroutineScope): Network {
         Seq.setContext(service.applicationContext)
         Libv2ray.initCoreEnv(service.filesDir.absolutePath, "")
-        val network = connectivity.activeNetwork ?: throw VpnProblem("Нет активного подключения к сети", ShareStatus.NO_INTERNET)
+        val network = connectivity.activeNetwork ?: throw ShareProblem("Нет активного подключения к сети", ShareStatus.NO_INTERNET)
         val order = VpnReachability.rank(serviceScope, profiles.nodes, diagnostics,
             tcp = { host, port -> VpnReachability.probe(network, host, port) },
             viaVpn = { profile -> Libv2ray.measureOutboundDelay(profile.config, SessionApi.HEALTH_URL) })
         currentCoroutineContext().ensureActive()
         diagnostics.status("Проверка выбранного маршрута через VPN…")
-        tun = service.openTunnel() ?: throw VpnProblem("Android не разрешил создать VPN")
+        tun = service.openTunnel() ?: throw ShareProblem("Android не разрешил создать VPN")
         val vpn = awaitVpn()
         for (index in order) {
             val profile = profiles.nodes[index]
@@ -69,7 +69,7 @@ internal class ScreenTunnel(private val service: ScreenShareService, private val
             client.stopLoop()
             core = null
         }
-        throw VpnProblem("Сервер трансляции недоступен через VPN. Показ не начат", ShareStatus.NO_SERVER)
+        throw ShareProblem("Сервер трансляции недоступен через VPN. Показ не начат", ShareStatus.NO_SERVER)
     }
 
     private suspend fun awaitVpn(): Network {
@@ -82,7 +82,7 @@ internal class ScreenTunnel(private val service: ScreenShareService, private val
                 } == true) return network
             delay(100)
         }
-        throw VpnProblem("Android не активировал маршрут VPN")
+        throw ShareProblem("Android не активировал маршрут VPN")
     }
 
     private fun healthError(network: Network): String? {

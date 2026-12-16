@@ -38,9 +38,11 @@ internal enum class ShareStatus(@StringRes val label: Int, val active: Boolean =
 
     companion object {
         fun failure(error: Throwable, stage: ShareStatus): ShareStatus = when (error) {
-            is VpnProblem -> error.status ?: stage
+            is ShareProblem -> error.status ?: stage
             is SessionApi.Failure -> if (error.status == 401 || error.status == 403) SERVER_DENIED else NO_SERVER
             else -> stage
         }
     }
 }
+
+internal class ShareProblem(val description: String, val status: ShareStatus? = null) : Exception()

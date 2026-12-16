@@ -8,15 +8,13 @@ import java.net.URL
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
-internal class VpnProblem(val description: String, val status: ShareStatus? = null) : Exception()
-
 internal object VpnSubscription {
     private const val LIMIT = 2 * 1024 * 1024
 
     // Derive a stable, provider-specific ID. Never send the Android ID itself.
     private fun deviceKey(context: Context, host: String): String {
         val androidId = Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID)
-        if (androidId.isNullOrBlank()) throw VpnProblem("Android не предоставил идентификатор")
+        if (androidId.isNullOrBlank()) throw ShareProblem("Android не предоставил идентификатор")
         val data = "${context.packageName}:$host:$androidId".toByteArray()
         return MessageDigest.getInstance("SHA-256").digest(data).take(16)
             .joinToString("") { "%02x".format(it) }
@@ -32,7 +30,7 @@ internal object VpnSubscription {
     internal fun validate(content: String): VpnProfiles.Catalog {
         val catalog = VpnProfiles.read(content)
         if (catalog.nodes.isEmpty()) {
-            throw VpnProblem("В подписке нет поддерживаемых узлов VLESS или Trojan с TLS/Reality",
+            throw ShareProblem("В подписке нет поддерживаемых узлов VLESS или Trojan с TLS/Reality",
                 if (content.isBlank()) ShareStatus.NO_SUBSCRIPTION else ShareStatus.SUBSCRIPTION_UNAVAILABLE)
         }
         return catalog
@@ -54,10 +52,10 @@ internal object VpnSubscription {
             currentCoroutineContext().ensureActive()
             diagnostics.status("Подписка · HTTP $status")
             if (http.getHeaderField("x-hwid-limit-exceeded").toBoolean())
-                throw VpnProblem("Провайдер сообщил о превышении лимита устройств", ShareStatus.VPN_LIMIT)
+                throw ShareProblem("Провайдер сообщил о превышении лимита устройств", ShareStatus.VPN_LIMIT)
             if (http.getHeaderField("x-hwid-not-supported").toBoolean())
-                throw VpnProblem("Провайдер не принял идентификатор устройства")
-            if (status != 200) throw VpnProblem("VPN-подписка недоступна (HTTP $status)",
+                throw ShareProblem("Провайдер не принял идентификатор устройства")
+            if (status != 200) throw ShareProblem("VPN-подписка недоступна (HTTP $status)",
                 if (status == 404 || status == 410) ShareStatus.NO_SUBSCRIPTION else ShareStatus.SUBSCRIPTION_UNAVAILABLE)
             val content = http.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 val result = StringBuilder()
@@ -66,7 +64,7 @@ internal object VpnSubscription {
                     currentCoroutineContext().ensureActive()
                     val count = reader.read(buf)
                     if (count < 0) break
-                    if (result.length + count > LIMIT) throw VpnProblem("Превышен размер VPN-подписки")
+                    if (result.length + count > LIMIT) throw ShareProblem("Превышен размер VPN-подписки")
                     result.append(buf, 0, count)
                 }
                 result.toString()

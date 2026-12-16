@@ -108,7 +108,7 @@ class VpnProfilesTest {
             VpnReachability.rank(this, catalog.nodes, diagnostics, { _, _ -> throw SocketTimeoutException() },
                 { error("unexpected vpn") })
         }.exceptionOrNull()
-        assertTrue(failure is VpnProblem)
+        assertTrue(failure is ShareProblem)
     }
 
     @Test fun timeoutUsesOnlyMeasurementsAlreadyReceived() = runBlocking {
