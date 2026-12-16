@@ -1,5 +1,6 @@
-# Copy to gradle.properties and set the client access code locally.
-# Debug build 0.2.2 was built with Gradle 8.9 and the Android Studio JBR.
+# Copy to gradle.properties. Replace the documentation address and set your access code.
+SERVER_IP=192.0.2.10
+SERVER_PORT=5173
 org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
 android.useAndroidX=true
-ACCESS_CODE=
+ACCESS_CODE=replace-with-your-client-access-code

@@ -1,2 +1,2 @@
 # Copy to vpn.properties for private builds. Never distribute the resulting APK.
-subscriptionUrl=
+subscriptionUrl=https://vpn.example.org/subscriptions/REPLACE_WITH_TOKEN

@@ -8,8 +8,8 @@ import java.util.UUID
 import javax.net.ssl.HttpsURLConnection
 
 internal object SessionApi {
-    const val SERVER_IP = "192.0.2.10"
-    private const val HOST = "$SERVER_IP:5173"
+    const val SERVER_IP = BuildConfig.SERVER_IP
+    private const val HOST = "$SERVER_IP:${BuildConfig.SERVER_PORT}"
     const val HEALTH_URL = "https://$HOST/api/health"
     const val SIGNAL_URL = "wss://$HOST"
     class Session(val id: UUID, val control: String, val token: String, val url: String,

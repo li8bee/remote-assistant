@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+# Only report filenames, never matching lines or secret values.
+reject_matches() {
+    if git grep --cached -Il "$@"; then
+        echo "Private settings detected. Use local properties and sanitized examples." >&2
+        exit 1
+    else
+        result=$?
+        [ "$result" = 1 ] || exit "$result"
+    fi
+}
+for file in gradle.properties vpn.properties; do
+    if [ -f "$file" ]; then
+        sed -nE 's/^[[:space:]]*(SERVER_IP|ACCESS_CODE|subscriptionUrl)[[:space:]]*=[[:space:]]*//p' "$file" |
+            sed -E 's/[[:space:]]+$//; /^$/d; /^192\.0\.2\.10$/d; /^replace-with-your-client-access-code$/d; /vpn\.example\.org/d' |
+            { if read -r first; then { printf '%s\n' "$first"; cat; } | reject_matches -F -f - --; fi; }
+    fi
+done
+reject_matches -Ei '(^|[^[:alnum:]])(vless|trojan|ss|vmess|hysteria2)://[^[:space:]"]+|-----BEGIN ([A-Z]+ )?PRIVATE KEY-----|github_pat_[[:alnum:]_]{20,}|gh[pousr]_[[:alnum:]]{30,}' -- . ':!app/src/test*/**'

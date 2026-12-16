@@ -4,13 +4,16 @@
 
 ## Сборка без Android Studio
 
+Скопируйте `gradle.properties.example` в `gradle.properties`. Укажите IPv4 сервера в `SERVER_IP`, порт в `SERVER_PORT` и код доступа в `ACCESS_CODE`. Сертификат HTTPS должен соответствовать адресу сервера. Для VPN скопируйте `vpn.properties.example` в `vpn.properties` и замените демонстрационную ссылку. Не редактируйте примеры для локальной сборки.
+
+Файлы с профилями храните в игнорируемой папке `vpn-profiles/`. Для проверки подготовленных файлов перед каждым коммитом выполните `git config --local core.hooksPath .githooks`, если в проекте нет других хуков. Приватные параметры попадают в debug APK. Не распространяйте такие APK.
+
 Из корня проекта в PowerShell:
 
 ```powershell
 $env:JAVA_HOME = 'C:\Program Files\Android\Android Studio\jbr'
-$env:ANDROID_HOME = 'C:\Users\Admin\AppData\Local\Android\Sdk'
-$env:GRADLE_USER_HOME = 'C:\Users\Admin\Documents\ChatGPT\android 2\.gradle-home'
-$gradle = 'C:\Users\Admin\Documents\ChatGPT\android 2\gradle-local\gradle-8.9\bin\gradle.bat'
+$env:ANDROID_HOME = "$env:LOCALAPPDATA\Android\Sdk"
+$gradle = 'gradle.bat' # Gradle 8.9 в PATH
 
 # Без встроенного VPN
 & $gradle assembleDirectDebug --no-daemon --console=plain
