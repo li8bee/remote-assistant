@@ -32,6 +32,8 @@ class ScreenShareService : TransportService() {
         private const val NOTIFICATION_ID = 1
         private const val STOP = "com.codex.screenshare.STOP"
         private const val DATA = "projection"
+        private const val CONTROL_TARGET = "selected_control_app"
+        private const val CONTROL_LIMIT_MS = 15 * 60 * 1000L
         private val current = MutableStateFlow(ShareStatus.READY)
         internal val state = current.asStateFlow()
 
@@ -40,10 +42,11 @@ class ScreenShareService : TransportService() {
             current.value = status
         }
 
-        fun start(activity: Activity, data: Intent) {
+        fun start(activity: Activity, data: Intent, target: String?) {
             if (current.value.active) return
             current.value = ShareStatus.CONNECTING
-            activity.startForegroundService(Intent(activity, ScreenShareService::class.java).putExtra(DATA, data))
+            activity.startForegroundService(Intent(activity, ScreenShareService::class.java)
+                .putExtra(DATA, data).putExtra(CONTROL_TARGET, target))
         }
 
         fun stopIntent(context: Context) = Intent(context, ScreenShareService::class.java).setAction(STOP)
@@ -55,6 +58,7 @@ class ScreenShareService : TransportService() {
     private var failureStatus = ShareStatus.START_FAILED
     private var step = "Запуск службы"
     private var destroyed = false
+    private var controlTarget: String? = null
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) stop("Экран выключен. Показ завершён")
@@ -71,7 +75,8 @@ class ScreenShareService : TransportService() {
         val stop = PendingIntent.getService(this, 1, stopIntent(this), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_screen)
-            .setContentTitle(getString(R.string.notification_title, getString(R.string.app_name)))
+            .setContentTitle(getString(if (controlTarget == null) R.string.notification_title
+                else R.string.control_notification_title, getString(R.string.app_name)))
             .setContentText(message)
             .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
             .addAction(Notification.Action.Builder(null, "Остановить", stop).build())
@@ -94,6 +99,14 @@ class ScreenShareService : TransportService() {
                 ScreenShareMode.missingSubscription() -> ShareStatus.NO_SUBSCRIPTION
                 else -> ShareStatus.SERVER_DENIED
             })
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        controlTarget = intent?.getStringExtra(CONTROL_TARGET)
+        val target = controlTarget
+        if (target != null && (RemoteControlService.connected == null ||
+                RemoteControlAccess.targets(this).none { it.packageName == target })) {
+            idle(this, ShareStatus.CONTROL_UNAVAILABLE)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -132,10 +145,13 @@ class ScreenShareService : TransportService() {
         private var session: SessionApi.Session? = null
         private var room: Room? = null
         private var observer: Job? = null
+        private var controlGate: RemoteControlGate? = null
         private var published = false
         private var closing = false
         var captureUsed = false
             private set
+
+        fun controlAvailable() = controlGate?.available() == true
 
         suspend fun connect(network: Network?, data: Intent) {
             currentCoroutineContext().ensureActive()
@@ -143,9 +159,18 @@ class ScreenShareService : TransportService() {
             failureStatus = ShareStatus.NO_SERVER
             progress("Создание сессии…")
             // Remember a successful POST even if the user stops while the response is in flight.
-            withContext(Dispatchers.IO) { session = SessionApi.create(network) }
+            withContext(Dispatchers.IO) { session = SessionApi.create(network, controlTarget != null) }
             currentCoroutineContext().ensureActive()
             val credentials = checkNotNull(session)
+            val target = controlTarget
+            val controller = credentials.controllerIdentity
+            controlGate = if (target != null) {
+                val access = RemoteControlService.connected
+                val frame = RemoteControlAccess.frame(this@ScreenShareService)
+                if (controller == null || access == null || frame == null)
+                    throw ShareProblem("Control is not authorized by the server or device", ShareStatus.CONTROL_UNAVAILABLE)
+                RemoteControlGate(controller, target, frame, access)
+            } else null
             if (credentials.url.removeSuffix("/") != SessionApi.SIGNAL_URL || credentials.token.isBlank()) {
                 throw ShareProblem("Сервер вернул неожиданный адрес LiveKit или пустой токен")
             }
@@ -164,8 +189,15 @@ class ScreenShareService : TransportService() {
                 live.events.collect { event ->
                     when (event) {
                         is RoomEvent.Disconnected -> if (published && !closing) stop("Соединение с LiveKit завершено", ShareStatus.NO_SERVER)
-                        is RoomEvent.Reconnecting -> if (published) progress("Восстановление связи…", ShareStatus.RECONNECTING)
-                        is RoomEvent.Reconnected -> if (published) progress("Трансляция активна", ShareStatus.SHARING)
+                        is RoomEvent.Reconnecting -> if (target != null) stop("Control connection interrupted", ShareStatus.NO_SERVER)
+                            else if (published) progress("Восстановление связи…", ShareStatus.RECONNECTING)
+                        is RoomEvent.Reconnected -> if (published && target == null)
+                            progress("Трансляция активна", ShareStatus.SHARING)
+                        is RoomEvent.ParticipantDisconnected -> if (controller != null &&
+                            event.participant.identity?.value == controller) stop("Control operator disconnected")
+                        is RoomEvent.DataReceived -> if (published && !closing && state.value == ShareStatus.CONTROLLING) {
+                            controlGate?.receive(event.participant?.identity?.value, event.topic, event.data)
+                        }
                         else -> Unit
                     }
                 }
@@ -179,7 +211,8 @@ class ScreenShareService : TransportService() {
             val params = ScreenCaptureParams(
                 mediaProjectionPermissionResultData = data,
                 notificationId = NOTIFICATION_ID,
-                notification = notification("Идёт показ экрана без звука"),
+                notification = notification(if (target != null) getString(R.string.control_sharing)
+                    else "Идёт показ экрана без звука"),
                 onStop = { scope.launch { if (!closing) stop("Захват экрана завершён") } }
             )
             captureUsed = true
@@ -222,8 +255,18 @@ class ScreenShareService : TransportService() {
                 closeAttempt = { attempt?.close() },
                 captureUsed = { attempt?.captureUsed == true }
             )
-            progress("Трансляция активна", ShareStatus.SHARING)
-            awaitCancellation()
+            if (controlTarget == null) {
+                progress("Трансляция активна", ShareStatus.SHARING)
+                awaitCancellation()
+            } else {
+                if (attempt?.controlAvailable() != true)
+                    throw ShareProblem("Remote control is no longer available", ShareStatus.CONTROL_UNAVAILABLE)
+                progress("Remote control enabled for this session", ShareStatus.CONTROLLING)
+                withTimeoutOrNull(CONTROL_LIMIT_MS) {
+                    while (attempt?.controlAvailable() == true) delay(500)
+                }
+                reason = ShareStatus.STOPPED
+            }
         } catch (error: TimeoutCancellationException) {
             DebugLog.e(this, "После обновления за 30 секунд не завершён этап «$step»", error)
             reason = failureStatus

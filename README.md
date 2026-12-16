@@ -1,5 +1,7 @@
 # Android Screen Share
 
+Описание серверного контракта для режима управления: [REMOTE_CONTROL.md](REMOTE_CONTROL.md).
+
 ## Сборка без Android Studio
 
 Из корня проекта в PowerShell:

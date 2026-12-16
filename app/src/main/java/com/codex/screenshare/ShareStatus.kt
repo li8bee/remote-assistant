@@ -10,6 +10,7 @@ internal enum class ShareStatus(@StringRes val label: Int, val active: Boolean =
     RETRYING(R.string.retrying, active = true),
     REFRESHING(R.string.refreshing, active = true),
     SHARING(R.string.sharing, active = true),
+    CONTROLLING(R.string.control_sharing, active = true),
     RECONNECTING(R.string.reconnecting, active = true),
     STOPPING(R.string.stopping, active = true),
     STOPPED(R.string.stopped),
@@ -24,9 +25,10 @@ internal enum class ShareStatus(@StringRes val label: Int, val active: Boolean =
     SERVER_DENIED(R.string.server_denied, error = true),
     CAPTURE_FAILED(R.string.capture_failed, error = true),
     NEW_CONSENT(R.string.new_consent, error = true),
+    CONTROL_UNAVAILABLE(R.string.control_not_ready, error = true),
     START_FAILED(R.string.start_failed, error = true);
 
-    val sharing get() = this == SHARING || this == RECONNECTING
+    val sharing get() = this == SHARING || this == CONTROLLING || this == RECONNECTING
     val enabled get() = this != CONSENT && this != STOPPING
 
     @get:StringRes

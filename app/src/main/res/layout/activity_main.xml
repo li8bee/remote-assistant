@@ -62,6 +62,19 @@
             android:textColor="@android:color/white"
             android:textSize="24sp" />
 
+        <Button
+            android:id="@+id/control_action"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/action_background"
+            android:minHeight="72dp"
+            android:paddingHorizontal="12dp"
+            android:text="@string/control_start"
+            android:textAllCaps="false"
+            android:textColor="@android:color/white"
+            android:textSize="21sp" />
+
         <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

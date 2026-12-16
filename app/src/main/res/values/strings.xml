@@ -27,4 +27,18 @@
     <string name="capture_failed">Не удалось начать показ экрана</string>
     <string name="new_consent">Подтвердите показ экрана заново</string>
     <string name="start_failed">Не удалось запустить трансляцию</string>
+    <string name="control_start">Разрешить управление</string>
+    <string name="control_service_label">Удалённая помощь</string>
+    <string name="control_service_description">Позволяет назначенному оператору нажимать и прокручивать одно выбранное приложение только во время подтверждённого сеанса помощи.</string>
+    <string name="control_settings_title">Включите «Удалённую помощь»</string>
+    <string name="control_settings_notice">В настройках специальных возможностей вручную включите службу «Удалённая помощь». Это не запустит управление. Вернитесь сюда и нажмите кнопку ещё раз.</string>
+    <string name="control_open_settings">Открыть настройки</string>
+    <string name="control_pick_app">Какое приложение разрешить?</string>
+    <string name="control_no_apps">Нет доступных приложений для управления</string>
+    <string name="control_confirm_title">Разрешить управление?</string>
+    <string name="control_confirm_message">Оператор увидит весь экран и сможет нажимать и прокручивать только «%1$s». Откройте его после запуска показа. Не вводите пароли во время сеанса. Чтобы завершить сеанс, нажмите «Остановить» или выключите экран.</string>
+    <string name="control_allow">Разрешить на этот сеанс</string>
+    <string name="control_not_ready">Управление не запущено: проверьте настройки службы или доступ оператора</string>
+    <string name="control_sharing">Показ с удалённым управлением</string>
+    <string name="control_notification_title">%1$s · Удалённое управление</string>
 </resources>

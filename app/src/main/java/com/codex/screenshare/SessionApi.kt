@@ -12,7 +12,8 @@ internal object SessionApi {
     private const val HOST = "$SERVER_IP:5173"
     const val HEALTH_URL = "https://$HOST/api/health"
     const val SIGNAL_URL = "wss://$HOST"
-    class Session(val id: UUID, val control: String, val token: String, val url: String)
+    class Session(val id: UUID, val control: String, val token: String, val url: String,
+        val controllerIdentity: String?)
     class Failure(val status: Int) : IOException()
 
     private fun connection(network: Network?, method: String, suffix: String, timeout: Int): HttpsURLConnection {
@@ -27,10 +28,11 @@ internal object SessionApi {
         }
     }
 
-    fun create(network: Network?): Session {
+    fun create(network: Network?, controlRequested: Boolean): Session {
         val body = JSONObject()
             .put("name", "Android " + UUID.randomUUID().toString().take(6))
             .put("accessCode", BuildConfig.ACCESS_CODE)
+            .apply { if (controlRequested) put("mode", "control") }
             .toString().toByteArray()
         val http = connection(network, "POST", "", 10000)
         try {
@@ -42,7 +44,9 @@ internal object SessionApi {
             if (status != 201) throw Failure(status)
             val json = JSONObject(http.inputStream.bufferedReader().use { it.readText() })
             return Session(UUID.fromString(json.getString("id")), json.getString("controlToken"),
-                json.getString("token"), json.getString("url"))
+                json.getString("token"), json.getString("url"),
+                if (controlRequested) (json.opt("controllerIdentity") as? String)
+                    ?.takeIf { it.isNotBlank() && it.length <= 128 } else null)
         } finally {
             http.disconnect()
         }
