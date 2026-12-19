@@ -20,7 +20,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
     private lateinit var action: Button
     private lateinit var controlAction: Button
-    private var controlTarget: String? = null
+    private var requestControl = false
     private lateinit var status: TextView
     private var requesting = false
 
@@ -41,8 +41,8 @@ class MainActivity : ComponentActivity() {
             return@registerForActivityResult
         }
         try {
-            ScreenShareService.start(this, data, controlTarget)
-            controlTarget = null
+            ScreenShareService.start(this, data, requestControl)
+            requestControl = false
         } catch (error: Exception) {
             DebugLog.e(this, "Запуск сервиса", error)
             cancelRequest(ShareStatus.START_FAILED)
@@ -54,8 +54,9 @@ class MainActivity : ComponentActivity() {
         DebugLog.init(this)
         DebugLog.i(this, "Версия " + BuildConfig.VERSION_NAME)
         requesting = state?.getBoolean("requesting") == true
-        controlTarget = state?.getString("controlTarget")
+        requestControl = state?.getBoolean("requestControl") == true
         setContentView(R.layout.activity_main)
+        findViewById<TextView>(R.id.share_notice).append(" · v${BuildConfig.VERSION_NAME} (${BuildConfig.FLAVOR})")
         findViewById<ImageView>(R.id.portrait).apply {
             clipToOutline = true
             if (resources.configuration.screenHeightDp < 500) visibility = View.GONE
@@ -64,7 +65,7 @@ class MainActivity : ComponentActivity() {
         action = findViewById(R.id.action)
         controlAction = findViewById(R.id.control_action)
         controlAction.setOnClickListener {
-            if (!requesting && !ScreenShareService.state.value.active) chooseControlTarget()
+            if (!requesting && !ScreenShareService.state.value.active) confirmControl()
         }
         action.setOnClickListener {
             val current = ScreenShareService.state.value
@@ -102,11 +103,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("requesting", requesting)
-        outState.putString("controlTarget", controlTarget)
+        outState.putBoolean("requestControl", requestControl)
         super.onSaveInstanceState(outState)
     }
 
-    private fun chooseControlTarget() {
+    private fun confirmControl() {
         if (RemoteControlService.connected == null) {
             AlertDialog.Builder(this).setTitle(R.string.control_settings_title)
                 .setMessage(R.string.control_settings_notice)
@@ -117,26 +118,15 @@ class MainActivity : ComponentActivity() {
                 }.show()
             return
         }
-        val targets = RemoteControlAccess.targets(this)
-        if (targets.isEmpty()) {
-            AlertDialog.Builder(this).setMessage(R.string.control_no_apps)
-                .setPositiveButton(android.R.string.ok, null).show()
-            return
-        }
-        AlertDialog.Builder(this).setTitle(R.string.control_pick_app)
-            .setItems(targets.map { it.label + " (" + it.packageName + ")" }.toTypedArray()) { _, index ->
-                val target = targets[index]
-                AlertDialog.Builder(this).setTitle(R.string.control_confirm_title)
-                    .setMessage(getString(R.string.control_confirm_message, target.label))
-                    .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(R.string.control_allow) { _, _ -> requestCapture(target.packageName) }
-                    .show()
-            }.setNegativeButton(android.R.string.cancel, null).show()
+        AlertDialog.Builder(this).setTitle(R.string.control_confirm_title)
+            .setMessage(R.string.control_confirm_message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.control_allow) { _, _ -> requestCapture(true) }.show()
     }
 
-    private fun requestCapture(target: String? = null) {
-        if (target != null && RemoteControlService.connected == null) return cancelRequest(ShareStatus.CONTROL_UNAVAILABLE)
-        controlTarget = target
+    private fun requestCapture(control: Boolean = false) {
+        if (control && RemoteControlService.connected == null) return cancelRequest(ShareStatus.CONTROL_UNAVAILABLE)
+        requestControl = control
         if (ScreenShareMode.missingSubscription()) return cancelRequest(ShareStatus.NO_SUBSCRIPTION)
         if (BuildConfig.ACCESS_CODE.isBlank()) return cancelRequest(ShareStatus.SERVER_DENIED)
         requesting = true
@@ -152,7 +142,7 @@ class MainActivity : ComponentActivity() {
 
     private fun cancelRequest(result: ShareStatus) {
         requesting = false
-        controlTarget = null
+        requestControl = false
         ScreenShareService.idle(this, result)
         // StateFlow does not emit when the user cancels the same prompt twice.
         render(result)
@@ -162,7 +152,7 @@ class MainActivity : ComponentActivity() {
         DebugLog.i(this, "Запрос MediaProjection")
         try {
             val projection = getSystemService(MediaProjectionManager::class.java)
-            val intent = if (controlTarget != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+            val intent = if (requestControl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
                 projection.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
             else projection.createScreenCaptureIntent()
             capture.launch(intent)

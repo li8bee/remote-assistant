@@ -2,10 +2,36 @@ package com.codex.screenshare
 
 import org.junit.Assert.*
 import org.junit.Test
+import org.json.JSONObject
 
 class RemoteControlProtocolTest {
     private val tap = """{"v":1,"seq":1,"frameWidth":720,"frameHeight":1600,"type":"tap","x":2400,"y":5000}"""
     private fun parse(s: String) = RemoteControlProtocol.parse(s.toByteArray())
+
+    @Test fun onlyOperatorCanProbeReadinessAndProbeIsNeverAGesture() {
+        val probe = byteArrayOf(1)
+        val topic = RemoteControlProtocol.READY_TOPIC
+        assertTrue(RemoteControlProtocol.readyProbe("op", "op", topic, probe))
+        assertFalse(RemoteControlProtocol.readyProbe("op", null, topic, probe))
+        assertFalse(RemoteControlProtocol.readyProbe("op", "viewer", topic, probe))
+        assertFalse(RemoteControlProtocol.readyProbe("op", "op", RemoteControlProtocol.TOPIC, probe))
+        assertFalse(RemoteControlProtocol.readyProbe("op", "op", topic, tap.toByteArray()))
+        assertNull(RemoteControlProtocol.parse(probe))
+    }
+
+    @Test fun resultContainsOnlySequenceVersionAndStatusAndCannotBecomeACommand() {
+        assertNotEquals(RemoteControlProtocol.TOPIC, RemoteControlProtocol.RESULT_TOPIC)
+        RemoteControlProtocol.Outcome.values().forEach { outcome ->
+            val bytes = RemoteControlProtocol.result(42, outcome)
+            val json = JSONObject(bytes.toString(Charsets.UTF_8))
+            assertEquals(3, json.length())
+            assertEquals(1, json.getInt("v"))
+            assertEquals(42, json.getInt("seq"))
+            assertEquals(outcome.name, json.getString("result"))
+            assertNull(RemoteControlProtocol.parse(bytes))
+        }
+        assertTrue(runCatching { RemoteControlProtocol.result(0, RemoteControlProtocol.Outcome.BUSY) }.isFailure)
+    }
 
     @Test fun onlyAcceptsTopicAndExplicitOperator() {
         val operator = "operator-session-A"
@@ -26,6 +52,13 @@ class RemoteControlProtocolTest {
         val b = checkNotNull(parse(swipe))
         assertEquals(RemoteControlProtocol.Point(4000, 9000), b.to)
         assertEquals(350, b.durationMs)
+    }
+
+    @Test fun parsesOnlyAllowedNavigationCommands() {
+        val fields = """{"v":1,"seq":1,"frameWidth":720,"frameHeight":1600,"type":"""
+        assertEquals(RemoteControlProtocol.Navigation.HOME, parse(fields + "\"home\"}")?.navigation)
+        assertEquals(RemoteControlProtocol.Navigation.BACK, parse(fields + "\"back\"}")?.navigation)
+        assertNull(parse(fields + "\"notifications\"}"))
     }
 
     @Test fun rejectsUnsupportedMalformedAndOutOfBoundsCommands() {

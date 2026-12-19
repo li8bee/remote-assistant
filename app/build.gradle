@@ -42,8 +42,8 @@ android { namespace 'com.codex.screenshare'; compileSdk 36
         applicationId 'com.codex.screenshare'
         minSdk 26
         targetSdk 35
-        versionCode 10
-        versionName '0.3.5'
+        versionCode 11
+        versionName '0.3.6'
 
         buildConfigField 'String', 'SERVER_IP', '"192.0.2.10"'
         buildConfigField 'int', 'SERVER_PORT', '5173'

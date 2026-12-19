@@ -20,9 +20,12 @@ import io.livekit.android.audio.NoAudioHandler
 import io.livekit.android.events.RoomEvent
 import io.livekit.android.events.collect
 import io.livekit.android.room.Room
+import io.livekit.android.room.participant.Participant
+import io.livekit.android.room.track.DataPublishReliability
 import io.livekit.android.room.track.ScreenSharePresets
 import io.livekit.android.room.track.screencapture.ScreenCaptureParams
 import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
@@ -32,7 +35,7 @@ class ScreenShareService : TransportService() {
         private const val NOTIFICATION_ID = 1
         private const val STOP = "com.codex.screenshare.STOP"
         private const val DATA = "projection"
-        private const val CONTROL_TARGET = "selected_control_app"
+        private const val CONTROL_REQUESTED = "control_requested"
         private const val CONTROL_LIMIT_MS = 15 * 60 * 1000L
         private val current = MutableStateFlow(ShareStatus.READY)
         internal val state = current.asStateFlow()
@@ -42,11 +45,11 @@ class ScreenShareService : TransportService() {
             current.value = status
         }
 
-        fun start(activity: Activity, data: Intent, target: String?) {
+        fun start(activity: Activity, data: Intent, controlRequested: Boolean) {
             if (current.value.active) return
             current.value = ShareStatus.CONNECTING
             activity.startForegroundService(Intent(activity, ScreenShareService::class.java)
-                .putExtra(DATA, data).putExtra(CONTROL_TARGET, target))
+                .putExtra(DATA, data).putExtra(CONTROL_REQUESTED, controlRequested))
         }
 
         fun stopIntent(context: Context) = Intent(context, ScreenShareService::class.java).setAction(STOP)
@@ -58,7 +61,7 @@ class ScreenShareService : TransportService() {
     private var failureStatus = ShareStatus.START_FAILED
     private var step = "Запуск службы"
     private var destroyed = false
-    private var controlTarget: String? = null
+    private var controlRequested = false
     private val screenOff = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             if (intent.action == Intent.ACTION_SCREEN_OFF) stop("Экран выключен. Показ завершён")
@@ -75,7 +78,7 @@ class ScreenShareService : TransportService() {
         val stop = PendingIntent.getService(this, 1, stopIntent(this), PendingIntent.FLAG_IMMUTABLE)
         return Notification.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.ic_screen)
-            .setContentTitle(getString(if (controlTarget == null) R.string.notification_title
+            .setContentTitle(getString(if (!controlRequested) R.string.notification_title
                 else R.string.control_notification_title, getString(R.string.app_name)))
             .setContentText(message)
             .setContentIntent(PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE))
@@ -102,10 +105,8 @@ class ScreenShareService : TransportService() {
             stopSelf()
             return START_NOT_STICKY
         }
-        controlTarget = intent?.getStringExtra(CONTROL_TARGET)
-        val target = controlTarget
-        if (target != null && (RemoteControlService.connected == null ||
-                RemoteControlAccess.targets(this).none { it.packageName == target })) {
+        controlRequested = intent?.getBooleanExtra(CONTROL_REQUESTED, false) == true
+        if (controlRequested && RemoteControlService.connected == null) {
             idle(this, ShareStatus.CONTROL_UNAVAILABLE)
             stopSelf()
             return START_NOT_STICKY
@@ -145,6 +146,8 @@ class ScreenShareService : TransportService() {
         private var session: SessionApi.Session? = null
         private var room: Room? = null
         private var observer: Job? = null
+        private val replies = Channel<Pair<String, ByteArray>>(capacity = 8)
+        private var replyJob: Job? = null
         private var controlGate: RemoteControlGate? = null
         private var published = false
         private var closing = false
@@ -159,17 +162,16 @@ class ScreenShareService : TransportService() {
             failureStatus = ShareStatus.NO_SERVER
             progress("Создание сессии…")
             // Remember a successful POST even if the user stops while the response is in flight.
-            withContext(Dispatchers.IO) { session = SessionApi.create(network, controlTarget != null) }
+            withContext(Dispatchers.IO) { session = SessionApi.create(network, controlRequested) }
             currentCoroutineContext().ensureActive()
             val credentials = checkNotNull(session)
-            val target = controlTarget
             val controller = credentials.controllerIdentity
-            controlGate = if (target != null) {
+            controlGate = if (controlRequested) {
                 val access = RemoteControlService.connected
                 val frame = RemoteControlAccess.frame(this@ScreenShareService)
                 if (controller == null || access == null || frame == null)
                     throw ShareProblem("Control is not authorized by the server or device", ShareStatus.CONTROL_UNAVAILABLE)
-                RemoteControlGate(controller, target, frame, access)
+                RemoteControlGate(controller, frame, access)
             } else null
             if (credentials.url.removeSuffix("/") != SessionApi.SIGNAL_URL || credentials.token.isBlank()) {
                 throw ShareProblem("Сервер вернул неожиданный адрес LiveKit или пустой токен")
@@ -180,6 +182,21 @@ class ScreenShareService : TransportService() {
                     disableAudioPrewarming = true, disableCommunicationModeWorkaround = true)
             ))
             room = live
+            if (controller != null && credentials.feedback) {
+                replyJob = scope.launch {
+                    for ((topic, packet) in replies) {
+                        if (closing || state.value != ShareStatus.CONTROLLING) break
+                        try {
+                            live.localParticipant.publishData(packet, DataPublishReliability.RELIABLE,
+                                topic, listOf(Participant.Identity(controller))).getOrThrow()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            DebugLog.e(this@ScreenShareService, "[Control] reply failed", e)
+                        }
+                    }
+                }
+            }
             val preset = ScreenSharePresets.H720_FPS15
             val actual = controlGate?.frame
             val capture = if (actual == null) preset.capture else {
@@ -194,14 +211,22 @@ class ScreenShareService : TransportService() {
                 live.events.collect { event ->
                     when (event) {
                         is RoomEvent.Disconnected -> if (published && !closing) stop("Соединение с LiveKit завершено", ShareStatus.NO_SERVER)
-                        is RoomEvent.Reconnecting -> if (target != null) stop("Control connection interrupted", ShareStatus.NO_SERVER)
+                        is RoomEvent.Reconnecting -> if (controlRequested) stop("Control connection interrupted", ShareStatus.NO_SERVER)
                             else if (published) progress("Восстановление связи…", ShareStatus.RECONNECTING)
-                        is RoomEvent.Reconnected -> if (published && target == null)
+                        is RoomEvent.Reconnected -> if (published && !controlRequested)
                             progress("Трансляция активна", ShareStatus.SHARING)
                         is RoomEvent.ParticipantDisconnected -> if (controller != null &&
                             event.participant.identity?.value == controller) stop("Control operator disconnected")
                         is RoomEvent.DataReceived -> if (published && !closing && state.value == ShareStatus.CONTROLLING) {
-                            controlGate?.receive(event.participant?.identity?.value, event.topic, event.data)
+                            val sender = event.participantIdentity.ifBlank { event.participant?.identity?.value.orEmpty() }
+                            if (credentials.feedback && controller != null && controlAvailable() &&
+                                RemoteControlProtocol.readyProbe(controller, sender, event.topic, event.data)) {
+                                replies.trySend(RemoteControlProtocol.READY_TOPIC to byteArrayOf(1))
+                            } else controlGate?.receive(sender, event.topic, event.data) { seq, outcome ->
+                                if (credentials.feedback && !closing && state.value == ShareStatus.CONTROLLING) {
+                                    replies.trySend(RemoteControlProtocol.RESULT_TOPIC to RemoteControlProtocol.result(seq, outcome))
+                                }
+                            }
                         }
                         else -> Unit
                     }
@@ -216,7 +241,7 @@ class ScreenShareService : TransportService() {
             val params = ScreenCaptureParams(
                 mediaProjectionPermissionResultData = data,
                 notificationId = NOTIFICATION_ID,
-                notification = notification(if (target != null) getString(R.string.control_sharing)
+                notification = notification(if (controlRequested) getString(R.string.control_sharing)
                     else "Идёт показ экрана без звука"),
                 onStop = { scope.launch { if (!closing) stop("Захват экрана завершён") } }
             )
@@ -229,6 +254,8 @@ class ScreenShareService : TransportService() {
             if (closing) return
             closing = true
             observer?.cancel()
+            replies.cancel()
+            replyJob?.cancel()
             withContext(NonCancellable) {
                 room?.let { live ->
                     runCatching { live.disconnect() }.onFailure { DebugLog.e(this@ScreenShareService, "Отключение", it) }
@@ -260,7 +287,7 @@ class ScreenShareService : TransportService() {
                 closeAttempt = { attempt?.close() },
                 captureUsed = { attempt?.captureUsed == true }
             )
-            if (controlTarget == null) {
+            if (!controlRequested) {
                 progress("Трансляция активна", ShareStatus.SHARING)
                 awaitCancellation()
             } else {
