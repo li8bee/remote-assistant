@@ -2,3 +2,4 @@ gradlew text eol=lf
 gradlew.bat text eol=crlf
 *.jar binary
 .githooks/* text eol=lf
+server/** text=auto eol=lf

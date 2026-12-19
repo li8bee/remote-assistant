@@ -1,0 +1,9 @@
+[Unit]
+Description=Forward certificate validation to the screen service
+
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ExecStart=/lib/systemd/systemd-socket-proxyd 127.0.0.1:18080

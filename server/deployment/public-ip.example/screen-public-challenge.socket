@@ -1,0 +1,11 @@
+[Unit]
+Description=HTTP validation for the screen service IP certificate
+After=network-online.target
+Wants=network-online.target
+
+[Socket]
+ListenStream=192.0.2.10:80
+FreeBind=yes
+
+[Install]
+WantedBy=sockets.target

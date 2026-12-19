@@ -1,0 +1,33 @@
+{
+	admin off
+	auto_https disable_redirects
+	http_port 18080
+	default_sni 192.0.2.10
+	servers {
+		protocols h1 h2
+	}
+}
+
+# systemd forwards public TCP/80 to this loopback listener for HTTP-01.
+http://192.0.2.10:18080 {
+	bind 127.0.0.1
+	respond 404
+}
+
+https://192.0.2.10:5173 {
+	bind 192.0.2.10
+	tls {
+		issuer acme https://acme-v02.api.letsencrypt.org/directory {
+			profile shortlived
+			disable_tlsalpn_challenge
+			alt_http_port 18080
+		}
+	}
+	@signal path /rtc /rtc/*
+	handle @signal {
+		reverse_proxy 127.0.0.1:7890
+	}
+	handle {
+		reverse_proxy 127.0.0.1:15173
+	}
+}

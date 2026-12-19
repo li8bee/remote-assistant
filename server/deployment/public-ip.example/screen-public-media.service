@@ -1,0 +1,14 @@
+[Unit]
+Description=Screen service public WebRTC media
+
+[Service]
+WorkingDirectory=/home/screen/codex/service
+ExecStart=/home/screen/codex/service/deployment/generated/bin/livekit-server --config deployment/generated/livekit-public.yaml
+Environment=GOMAXPROCS=1
+Environment=GOMEMLIMIT=96MiB
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=default.target

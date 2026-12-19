@@ -1,0 +1,9 @@
+{
+  "name": "screen-service-desktop",
+  "version": "0.1.0",
+  "description": "Клиент демонстрации экрана с работой в трее",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": { "start": "electron ." },
+  "devDependencies": { "electron": "45.7.0" }
+}

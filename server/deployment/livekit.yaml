@@ -1,0 +1,13 @@
+port: 7880
+rtc:
+  tcp_port: 7881
+  udp_port: 7882
+  use_external_ip: true
+room:
+  # Deleted sessions cannot be recreated using an old join token.
+  auto_create: false
+turn:
+  enabled: true
+  udp_port: 3478
+logging:
+  level: warn

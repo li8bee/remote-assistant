@@ -1,0 +1,22 @@
+{
+  "name": "screen-service",
+  "version": "0.3.6",
+  "private": true,
+  "workspaces": ["apps/server", "apps/web"],
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "dev": "concurrently -k -n api,web \"npm run dev -w apps/server\" \"npm run dev -w apps/web\"",
+    "build": "npm run build -w apps/web && npm run build -w apps/server",
+    "start": "npm run start -w apps/server",
+    "typecheck": "npm run typecheck --workspaces",
+    "test": "npm run test -w apps/server",
+    "test:e2e": "playwright test",
+    "desktop": "npm start --prefix apps/desktop --"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.57.0",
+    "concurrently": "^9.2.1",
+    "typescript": "^5.9.3"
+  },
+  "engines": { "node": ">=22.12.0" }
+}

@@ -1,0 +1,7 @@
+services:
+  livekit:
+    image: livekit/livekit-server:v1.14.0
+    network_mode: host
+    command: ["--config", "/etc/livekit.yaml"]
+    volumes:
+      - ./deployment/livekit.local.yaml:/etc/livekit.yaml:ro

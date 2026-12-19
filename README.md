@@ -1,4 +1,6 @@
-# Android Screen Share
+# Remote Assistant
+
+Android-клиент находится в корне репозитория. [Сервер, веб-админка и Electron](server/README.md) находятся в `server/`. Для версии 0.3.6 запускайте Gradle из корня, а команды npm и Docker Compose из `server/`.
 
 Описание серверного контракта для режима управления: [REMOTE_CONTROL.md](REMOTE_CONTROL.md).
 

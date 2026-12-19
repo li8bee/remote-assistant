@@ -1,0 +1,16 @@
+[Unit]
+Description=Screen service public application
+Wants=screen-public-media.service
+After=screen-public-media.service
+
+[Service]
+WorkingDirectory=/home/screen/codex/service
+EnvironmentFile=/home/screen/codex/service/deployment/generated/access.env
+EnvironmentFile=/home/screen/codex/service/deployment/generated/public.env
+ExecStart=/home/screen/.nvm/versions/node/v22.23.4/bin/node apps/server/dist/main.js
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,17 @@
+[Unit]
+Description=Screen service HTTPS on the public IP
+Wants=screen-public-app.service
+After=screen-public-app.service
+
+[Service]
+WorkingDirectory=/home/screen/codex/service
+Environment=XDG_DATA_HOME=/home/screen/codex/service/deployment/generated/caddy-data
+Environment=XDG_CONFIG_HOME=/home/screen/codex/service/deployment/generated/caddy-config
+Environment=GOMAXPROCS=1
+ExecStart=/home/screen/codex/service/deployment/generated/bin/caddy run --config deployment/public-ip/Caddyfile --adapter caddyfile
+Restart=on-failure
+RestartSec=3
+UMask=0077
+
+[Install]
+WantedBy=default.target
