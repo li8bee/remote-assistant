@@ -181,8 +181,13 @@ class ScreenShareService : TransportService() {
             ))
             room = live
             val preset = ScreenSharePresets.H720_FPS15
+            val actual = controlGate?.frame
+            val capture = if (actual == null) preset.capture else {
+                val (longSide, shortSide) = controlCaptureSize(actual.width, actual.height)
+                preset.capture.copy(width = longSide, height = shortSide, adaptOutputToDimensions = false)
+            }
             live.screenShareTrackCaptureDefaults = live.screenShareTrackCaptureDefaults.copy(
-                isScreencast = true, captureParams = preset.capture)
+                isScreencast = true, captureParams = capture)
             live.screenShareTrackPublishDefaults = live.screenShareTrackPublishDefaults.copy(
                 simulcast = false, videoEncoding = preset.encoding)
             observer = scope.launch {
